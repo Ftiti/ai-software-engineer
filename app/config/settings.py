@@ -216,6 +216,36 @@ class Settings(BaseSettings):
     # Host variables passed to git in addition to TERMINAL_INHERITED_ENV (ssh agent, config location).
     git_extra_inherited_env: list[str] = ["SSH_AUTH_SOCK", "XDG_CONFIG_HOME"]
 
+    # Project understanding engine. Read-only; files are read through the filesystem capability.
+    project_max_files: int = Field(default=20_000, gt=0)  # scan budget; the model says when it is partial
+    project_max_key_file_bytes: int = Field(default=262_144, gt=0)  # larger manifests/config are skipped
+    project_cache_size: int = Field(default=8, gt=0)  # analyzed projects kept in memory (LRU)
+    project_code_insight: bool = True  # use code intelligence for entry points, modules and naming
+    # Vendored or generated folders never scanned (in addition to FS_IGNORED_PATTERNS).
+    project_ignored_patterns: list[str] = [
+        "vendor",
+        "dist",
+        "build",
+        "out",
+        "target",
+        "coverage",
+        "htmlcov",
+        ".next",
+        ".nuxt",
+        ".angular",
+        ".svelte-kit",
+        ".turbo",
+        ".cache",
+        ".tox",
+        ".nox",
+        ".gradle",
+        "bower_components",
+        "site-packages",
+        "*.egg-info",
+        "storage",
+        "var",
+    ]
+
     # MCP
     mcp_config_path: Path = Path("mcp_servers.json")
 

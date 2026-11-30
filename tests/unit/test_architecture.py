@@ -117,3 +117,91 @@ def test_git_provider_does_not_start_processes_itself() -> None:
     for path in GIT_PROVIDERS.rglob("*.py"):
         modules = imported_modules(path)
         assert not {m for m in modules if m.split(".")[0] in ("os", "subprocess", "asyncio")}, path.name
+
+
+PROJECT = APP / "capabilities" / "project"
+PROJECT_SOURCES = sorted(PROJECT.rglob("*.py"))
+
+
+@pytest.mark.parametrize("path", PROJECT_SOURCES, ids=lambda p: str(p.relative_to(PROJECT)))
+def test_project_engine_reads_files_only_through_the_filesystem_capability(path: Path) -> None:
+    """No provider, no pathlib: the workspace and secret rules apply to project analysis too."""
+    used = {m for m in imported_modules(path) if m.startswith("app.providers") or m == "pathlib"}
+    assert not used, f"{path.relative_to(APP)} imports {used}; use FilesystemService"
+
+
+# Only the ports module and the assembly know the other capabilities' services.
+PROJECT_INTEGRATION_MODULES = {PROJECT / "integrations.py", PROJECT / "capability.py"}
+
+
+@pytest.mark.parametrize("path", PROJECT_SOURCES, ids=lambda p: str(p.relative_to(PROJECT)))
+def test_project_pipeline_depends_on_ports_not_on_other_capabilities(path: Path) -> None:
+    if path in PROJECT_INTEGRATION_MODULES:
+        return
+    others = ("app.capabilities.git", "app.capabilities.code_intelligence", "app.capabilities.terminal")
+    used = {m for m in imported_modules(path) if m.startswith(others)}
+    assert not used, f"{path.relative_to(APP)} imports {used}; go through integrations.py"
+
+
+@pytest.mark.parametrize(
+    "path", sorted((PROJECT / "frameworks").rglob("*.py")), ids=lambda p: str(p.relative_to(PROJECT))
+)
+def test_framework_detectors_never_read_files_themselves(path: Path) -> None:
+    """Detectors only look at the UnitContext (files, manifests, code facts), never at the disk."""
+    used = {m for m in imported_modules(path) if m.startswith("app.capabilities.filesystem")}
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+    assert "reader" not in path.read_text(), f"{path.relative_to(APP)} reads files; use the UnitContext"
+
+
+# The pipeline is language-independent: framework and ecosystem knowledge lives in frameworks/,
+# ecosystems/ and rules.py (NFR-003).
+PROJECT_PIPELINE = [
+    "scanner.py",
+    "indexer.py",
+    "detector.py",
+    "resolver.py",
+    "analyzer.py",
+    "cache.py",
+    "service.py",
+]
+ECOSYSTEM_WORDS = (
+    "laravel",
+    "symfony",
+    "django",
+    "flask",
+    "fastapi",
+    "react",
+    "angular",
+    "vue",
+    "express",
+    "nestjs",
+    "composer",
+    "package.json",
+    "pyproject",
+    "npm",
+    "pipfile",
+    "pytest",
+    "phpunit",
+    "cargo",
+    "pnpm",
+)
+
+
+@pytest.mark.parametrize("name", PROJECT_PIPELINE)
+def test_project_pipeline_has_no_framework_or_ecosystem_knowledge(name: str) -> None:
+    tree = ast.parse((PROJECT / name).read_text())
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+    literals = [
+        node.value.lower()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+    ]
+    leaks = {word for word in ECOSYSTEM_WORDS for text in literals if word in text}
+    assert not leaks, f"{name} knows about {leaks}; move it to frameworks/, ecosystems/ or rules.py"

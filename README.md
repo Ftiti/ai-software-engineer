@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 7.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries four capabilities: safe filesystem access, code intelligence, safe command execution and safe Git operations. Tools are not yet connected to the agent graph; no memory or multi-agent yet.
+> **Status: Sprint 8.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries five capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, and a project understanding engine that turns a repository into a reusable Project Model. Tools are not yet connected to the agent graph; no memory or multi-agent yet.
 
 ---
 
@@ -84,6 +84,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 │   code_intelligence           │                              │
 │   terminal                    │                              │
 │   git                         │                              │
+│   project (understanding)     │                              │
 ├───────────────────────────────┴──────────────────────────────┤
 │  providers/   llm/  mcp/  filesystem/  terminal/  git/       │
 │               embeddings/  vectorstore/                      │
@@ -97,13 +98,13 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/config/` | Typed settings (`pydantic-settings`) loaded from the environment and `.env`. The only place that reads environment variables. |
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
 | `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities and the tool manager. |
-| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/` and `git/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability) and [Git capability](#git-capability). |
+| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/` and `project/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability) and [Project Understanding Engine](#project-understanding-engine). |
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
 | `app/providers/terminal/` | The only code that starts operating-system processes. |
 | `app/providers/git/` | Talks to the git executable, through the terminal provider. |
 | `app/providers/mcp/` | MCP client side: `transport.py` (stdio, HTTP, SSE, WebSocket), `config.py` (the `mcpServers` file), `registry.py` (known servers), `client.py` (`connect` / `list_tools` / `execute_tool`). |
 | `app/providers/embeddings/`, `vectorstore/` | Embedding and vector store backends for RAG (planned). |
-| `app/services/` | Reserved for future side-effecting services (project detection). No LLM code. |
+| `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
 | `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
 | `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root), `planner.py` (planned). |
@@ -127,7 +128,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
           │                                         │
           │      {"messages": [AIMessage(name=…)]} ◄┘   (appended by add_messages)
           │
-   route_after_agent ──► END   (Sprint 8 adds: ──► tools ──► agent)
+   route_after_agent ──► END   (Sprint 9 adds: ──► tools ──► agent)
 ```
 
 - `build_graph(agent)` only wires nodes. It never creates providers or agents; `app/container.py` does.
@@ -168,7 +169,7 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `FS_WORKSPACE_ROOT` | `.` | The only directory filesystem tools may access |
 | `FS_READ_ONLY` | `false` | Refuse every modification |
 | `FS_MAX_READ_BYTES` / `FS_MAX_WRITE_BYTES` | `1048576` | Size limits per file |
-| `FS_MAX_LIST_ENTRIES` | `1000` | Entries returned by one listing (also bounds the files a project analysis sees; it reports `truncated`) |
+| `FS_MAX_LIST_ENTRIES` | `1000` | Entries returned by one listing (also bounds the files code intelligence analyzes; it reports `truncated`) |
 | `FS_DENIED_PATTERNS` | `[".env", ".env.local", ".env.*.local", "*.pem", "*.key", "id_rsa*", "id_ed25519*"]` | No access at all, not even listing (JSON list) |
 | `FS_PROTECTED_PATTERNS` | `[".git"]` | Readable, never modified |
 | `FS_IGNORED_PATTERNS` | `[".git", ".venv", "node_modules", caches...]` | Skipped by recursive listings |
@@ -190,6 +191,11 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `GIT_TIMEOUT` / `GIT_NETWORK_TIMEOUT` | `30` / `50` | Seconds for local / remote operations; both below `TOOL_TIMEOUT` (checked at startup) |
 | `GIT_MAX_OUTPUT_BYTES` / `GIT_MAX_LOG_ENTRIES` | `64000` / `100` | Diff and show text returned to the agent; commits per log |
 | `GIT_EXECUTABLE` | `git` | |
+| `PROJECT_MAX_FILES` | `20000` | Files scanned by one project analysis; beyond, the model says it is partial |
+| `PROJECT_IGNORED_PATTERNS` | `["vendor", "dist", "build", "out", "target", "coverage", ".next", "storage", "var", ...]` | Vendored or generated folders never scanned (in addition to `FS_IGNORED_PATTERNS`) |
+| `PROJECT_MAX_KEY_FILE_BYTES` | `262144` | Larger manifests or configuration files are skipped with a warning |
+| `PROJECT_CACHE_SIZE` | `8` | Analyzed projects kept in memory (LRU) |
+| `PROJECT_CODE_INSIGHT` | `true` | Use code intelligence for application entry points and naming conventions |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
 
 ---
@@ -339,7 +345,7 @@ Writes are atomic (temporary file + rename, permissions kept), so an interrupted
 
 Lets the agent **understand** the code instead of only reading text: what a project contains, where a symbol is defined, who uses it, which classes inherit from it, what a module depends on. Everything comes from parsed source (Python's `ast`), never from text search.
 
-Tools: `analyze_project`, `analyze_file`, `find_symbol`, `find_class`, `find_function`, `search_import`, `find_definition`, `find_references`, `class_hierarchy`, `module_dependencies`.
+Tools: `analyze_code` (called `analyze_project` before Sprint 8), `analyze_file`, `find_symbol`, `find_class`, `find_function`, `search_import`, `find_definition`, `find_references`, `class_hierarchy`, `module_dependencies`.
 
 ```
  ToolManager ─► LocalToolAdapter ─► code intelligence tool      tool.py
@@ -483,7 +489,8 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 ### Integration with the next sprints
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
-- **Planner and supervisor (Sprints 9–10)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
+- **Planner and supervisor (Sprints 10–11)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -598,6 +605,205 @@ Run the demo on this repository: `uv run python scripts/test_tools.py`.
 
 ---
 
+## Project Understanding Engine
+
+Lets the agent **understand a whole project**, not only its files. In one call it learns:
+
+- what kind of project it is and which languages, frameworks and architecture it uses;
+- how the project is split into units (sub-projects);
+- what it depends on and where it starts (entry points);
+- how it is configured, built, tested and deployed;
+- which conventions its code follows.
+
+The result is a structured, versioned **Project Model** that every later agent (planner, supervisor, architect, coder, tester, reviewer) can reuse without re-reading the repository.
+
+It was built with the Spec Kit workflow. Spec, plan, research, data model, contracts, tasks and 7 architecture diagrams are in [specs/002-project-understanding/](specs/002-project-understanding/). The design was validated against the Graphify graph of the code before and after implementation ([validation report](specs/002-project-understanding/graphify/validation.md)).
+
+| Tool | Returns |
+|---|---|
+| `analyze_project` | the complete Project Model |
+| `detect_language` | languages with file count and share, primary language, per unit |
+| `detect_framework` | frameworks with version constraint, unit, confidence and evidence; project type |
+| `detect_architecture` | project type, architecture styles, layers, monorepo, services, units, modules |
+| `detect_dependencies` | declared dependencies (`include_dev`, `unit` filters), package managers, dependencies between units |
+| `detect_entrypoints` | entry points and the commands to install, build, test, run and lint |
+| `summarize_project` | a short description (≤ 400 words) plus the key facts |
+
+Every tool takes `path` (default `.`), a folder of the project or inside it; the engine climbs to the project root. Every tool also takes `refresh` (default `false`) to ignore the cache.
+
+The engine is **read-only**. It reads files through the Filesystem capability and never runs project code, package managers or commands.
+
+> Code intelligence's former `analyze_project` tool (source modules, classes and functions) is now called **`analyze_code`**, so both capabilities are registered together.
+
+### Detection pipeline
+
+```
+ path ─► 1. root ─► 2. scan ─► 3. key files + fingerprint ─► 4. cache? ──hit──────────────► model
+                                                                 │ miss
+         5. index ─► 6. code facts ─► 7. detect ─► 8. resolve ─► 9. understand ─► 10. cache ─► model
+```
+
+1. **Root** (`scanner.py`): from `path` up to the workspace root, the nearest folder holding a project marker (`.git`, a manifest, a workspace or compose file).
+2. **Scan** (`scanner.py`): breadth-first walk through `FilesystemService`:
+   - the workspace rules apply (secrets invisible, symlinks not followed, `.git`/`.venv`/`node_modules` skipped);
+   - vendored and generated folders (`vendor`, `dist`, `build`, `.next`, `target`, `storage`, `var`...) are skipped too;
+   - so is whatever the project's root `.gitignore` excludes (negations such as `!.env.example` are honoured);
+   - the walk stops at `PROJECT_MAX_FILES` and says so.
+3. **Key files** (`scanner.py` `FileReader`): manifests and configuration are read once (JSON, TOML, YAML, INI). A malformed file becomes a warning, never an error. Their digests and the `(path, size)` list form the **fingerprint**.
+4. **Cache** (`cache.py`): an unchanged fingerprint returns the stored model.
+5. **Index** (`indexer.py`):
+   - files by name and folder;
+   - **units**: the root plus every folder holding a manifest, each file belonging to its deepest unit;
+   - manifests parsed by the **ecosystem plug-ins**.
+6. **Code facts** (`integrations.py`): modules, imports and symbol names from the **Code Intelligence** index (reused, not re-parsed).
+7. **Detect** (`detector.py`):
+   - languages;
+   - frameworks (plug-ins);
+   - package managers, build tools, test frameworks, linters, formatters, type checkers, CI and containers (`rules.py` tables);
+   - environment files, monorepo, microservices, architecture styles and project type.
+8. **Resolve** (`resolver.py`):
+   - dependencies, including the dependencies between units;
+   - modules (PSR-4 namespaces, Python packages, Django apps, Nest modules, workspace packages);
+   - entry points (framework conventions, `main`/`bin`/console scripts, `__main__.py`, application modules found by Code Intelligence, Dockerfile `CMD`);
+   - commands (declared scripts and Makefile targets first, then framework and tool defaults).
+9. **Understand** (`analyzer.py`): conventions (`.editorconfig`, line length, naming styles from the code), test setup, description and summary.
+
+| Piece | File | Responsibility |
+|---|---|---|
+| Tools | `tool.py` | 7 thin tools over the service (`AsyncCapabilityTool`) |
+| Service | `service.py` | `ProjectService`: snapshot ─► cache ─► analysis (in a worker thread) ─► fresh VCS info ─► slices |
+| Analyzer | `analyzer.py` | The pipeline; conventions, tests, description, summary |
+| Scanner | `scanner.py` | Root, walk, budget, `FileReader` |
+| Indexer | `indexer.py` | `ProjectIndex`, `UnitContext`, `ProjectContext` |
+| Detector | `detector.py` | Languages, frameworks, tools, CI, Docker, environment, monorepo, services, architecture |
+| Resolver | `resolver.py` | Dependencies, modules, entry points, commands |
+| Cache | `cache.py` | `ProjectCache` interface, thread-safe LRU `InMemoryProjectCache` |
+| Rules | `rules.py` | Declarative knowledge: languages, tools, CI, config, conventions, architecture folders |
+| Ecosystems | `ecosystems/` | Manifest plug-ins: Node (npm, Yarn, pnpm, Bun), PHP (Composer), Python (pip, Poetry, uv, PDM, Pipenv), Go, Cargo, Bundler, Maven, Gradle |
+| Frameworks | `frameworks/` | Framework plug-ins: Laravel, Symfony, FastAPI, Django, Flask, React, Next.js, Vue, Angular, Express, NestJS |
+| Ports | `integrations.py` | `CodeInsight` and `VersionControl` protocols, with adapters over Code Intelligence and Git |
+| Paths | `paths.py` | Pure workspace-path helpers |
+| Schemas, errors, prompt, assembly | `schemas.py`, `exceptions.py`, `prompts.py`, `capability.py` | |
+
+### Project Model
+
+```
+ProjectModel (schema_version "1.0", fingerprint)
+├── project        name, root, type, primary_language, description
+├── languages      name, kind, files, bytes, share
+├── frameworks     name, category, language, version, unit, confidence, evidence
+├── architecture   type, styles (mvc, layered, clean, hexagonal, modular, component_based, monolith,
+│                  monorepo, microservices, library, cli), layers, monorepo, services
+├── units          sub-projects: path, name, ecosystems, manifests, package managers, languages, frameworks
+├── modules        namespaces, packages, apps, workspace packages
+├── dependencies   external (name, constraint, scope, ecosystem, unit, manifest) + internal (unit ─► unit)
+├── entry_points   path, kind (web, cli, frontend, script, container), unit, source, command, evidence
+├── configuration  files by category, environment files, CI pipelines, Docker (files, compose services)
+├── tests          frameworks, folders, file patterns, file count, commands
+├── build          package managers, build tools, commands (install, build, test, run, dev, lint...)
+├── conventions    indentation, line length, naming styles, linters, formatters, type checkers
+├── vcs            repository root, branch, HEAD (fresh on every request, never cached)
+├── scan           files, folders, bytes, truncated, skipped folders
+└── warnings       malformed files, failing plug-ins, partial scan
+```
+
+Every detected fact has a **confidence** (0–1) and its **evidence** (files, dependencies, settings), so an agent can judge it and cite it. The model has no timestamps: the same project always gives the same model. Future agents use it in-process through one call, `await project_service.model(path)`, and `schema_version` protects them from silent format changes.
+
+Example (abridged), for a Laravel project:
+
+```jsonc
+{"project": {"name": "acme/shop", "root": ".", "type": "backend", "primary_language": "PHP",
+             "description": "A backend PHP project using Laravel, managed with composer and npm."},
+ "frameworks": [{"name": "Laravel", "version": "^11.0", "category": "backend", "unit": ".", "confidence": 1.0,
+                 "evidence": ["dependency laravel/framework ^11.0 in composer.json", "artisan exists",
+                              "bootstrap/app.php exists", "routes/web.php exists"]}],
+ "architecture": {"type": "backend", "styles": [
+     {"name": "mvc", "confidence": 1.0,
+      "evidence": ["Laravel follows the mvc style", "folders app/Http/Controllers, app/Models, resources/views"]},
+     {"name": "monolith", "confidence": 0.6, "evidence": ["one deployable application in ."]}]},
+ "entry_points": [{"path": "artisan", "kind": "cli", "command": "php artisan"},
+                  {"path": "public/index.php", "kind": "web", "command": "php artisan serve"},
+                  {"path": "routes/api.php", "kind": "web"}, {"path": "routes/web.php", "kind": "web"}],
+ "build": {"commands": [{"purpose": "install", "command": "composer install"},
+                        {"purpose": "install", "command": "npm install"},
+                        {"purpose": "build", "command": "npm run build"},
+                        {"purpose": "test", "command": "php artisan test"},
+                        {"purpose": "run", "command": "php artisan serve"},
+                        {"purpose": "dev", "command": "npm run dev"}]},
+ "configuration": {"environment": [{"path": ".env.example", "template": true,
+                                    "variables": ["APP_KEY", "APP_NAME", "DB_PASSWORD"]}]}}
+```
+
+### Framework detection
+
+A framework plug-in **declares** what characterises the framework, and the base class scores the signals:
+
+| Signal | Weight |
+|---|---|
+| a **direct** dependency of the unit (`laravel/framework`, `django`, `@angular/core`...); also gives the version constraint | +0.6 |
+| each marker file or folder (`artisan`, `manage.py`, `angular.json`, `nest-cli.json`...) | +0.2 (max +0.4) |
+| an application import found by Code Intelligence (`fastapi.FastAPI`, `flask.Flask`) | +0.3 |
+
+A framework is reported from 0.5, so a lone `artisan` file is not Laravel. Only direct dependencies count:
+
+- Laravel's Symfony components do not make a Symfony project;
+- NestJS's `@nestjs/platform-express` does not make an Express project;
+- Next.js and React are both reported, because both are declared.
+
+A failing plug-in becomes a warning, never a crash.
+
+Adding a framework is one class and one line in `default_frameworks()`. The pipeline does not change, and a test registers a Svelte detector to prove it:
+
+```python
+class SvelteDetector(FrameworkDetector):
+    name = "Svelte"
+    category = FrameworkCategory.FRONTEND
+    language = "JavaScript"
+    dependencies = ("svelte",)
+    markers = ("svelte.config.js",)
+    entry_points = (ConventionalEntry("src/main.js", EntryPointKind.FRONTEND),)
+```
+
+A new package ecosystem is an `Ecosystem` subclass in `ecosystems/` (manifest ─► neutral `Manifest`). A new tool, CI system or convention source is a line in `rules.py`. The pipeline modules contain no framework or ecosystem name; an architecture test checks it.
+
+### Integration with existing capabilities
+
+| Capability | Reused for | How |
+|---|---|---|
+| Filesystem | every directory listing and file read | `FilesystemService` (workspace confinement, secrets, symlinks, size limits) |
+| Code Intelligence | application modules (FastAPI/Flask entry points), framework evidence, naming conventions | new public `CodeIntelligenceService.index()`, wrapped by the `CodeInsight` port |
+| Git | repository root, branch and HEAD | new read-only `GitService.repository()` probe, wrapped by the `VersionControl` port |
+| Tool system | the 7 tools, errors as readable results | `AsyncCapabilityTool`, registered by `app/container.py` |
+
+The ports in `integrations.py` are the only place where the engine knows other capabilities (dependency inversion). Both are optional:
+
+- with `GIT_ENABLED=false` the model has no `vcs` part;
+- with `PROJECT_CODE_INSIGHT=false` it has no code-derived facts.
+
+The analysis still works in both cases.
+
+### Cache
+
+The model is cached per project root, with the **fingerprint** of the files it was computed from (`PROJECT_CACHE_SIZE` entries, LRU, thread-safe).
+
+- **What a request costs**: a scan and the key-file reads. A changed fingerprint (file added, removed or resized, manifest or configuration edited) triggers a new analysis; otherwise the cached model is returned in milliseconds.
+- **Not cached**: version-control information is asked fresh every time, because a branch switch changes no file.
+- **Known limit**: an edit to an ordinary source file that keeps its exact size is not seen until another change. Only naming statistics and code-derived entry points could be stale; `refresh=true` forces a new analysis.
+- **Persistence**: none, the cache lives in memory. A persistent cache can be plugged in through the `ProjectCache` interface.
+
+The test suite checks the targets on a generated 10,000-file project: first analysis under 10 s, cached answer under 2 s. On the development machine the whole test, file creation included, takes about 2 s.
+
+### Security model
+
+- **Read-only.** Files are read through the Filesystem capability: nothing outside the workspace, no symlink followed, size limits. The engine writes nothing and starts no process.
+- **Secrets stay invisible.** `.env`, keys and other `FS_DENIED_PATTERNS` never appear. Environment **templates** (`.env.example`, `.env.dist`...) are read for variable **names** only, never values. Other visible environment files are listed by name and never read.
+- **Bounded.** File budget (`PROJECT_MAX_FILES`), key files at most `PROJECT_MAX_KEY_FILE_BYTES`, bounded cache, summary of at most 400 words.
+- **Errors are readable.** An invalid path (missing, a file, outside the workspace, secret) is a tool error naming the cause. Problems *inside* a project (malformed manifest, unreadable file, failing plug-in, Git or Code Intelligence unavailable) become `warnings`.
+
+Run the demo on this repository: `uv run python scripts/test_tools.py project`.
+
+---
+
 ## MCP strategy
 
 MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
@@ -615,9 +821,9 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
-1. **Single agent (Sprints 1–8).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 8, a tool node that calls `ToolManager`.
-2. **Plan and execute (Sprint 9).** `planner.py` splits a request into steps, and `router.py` loops through the steps and stops when a step fails.
-3. **Supervisor and specialists (Sprint 10+).** The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+1. **Single agent (Sprints 1–9).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 9, a tool node that calls `ToolManager`.
+2. **Plan and execute (Sprint 10).** The planner starts from the Project Model (`analyze_project`). `planner.py` splits a request into steps, and `router.py` loops through the steps and stops when a step fails.
+3. **Supervisor and specialists (Sprint 11+).** Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -634,11 +840,12 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **5** ✅ | Code intelligence: parser abstraction, Python parser, analyzer, symbol index, search engine, navigator (definitions, references, hierarchy, dependencies), 10 tools |
 | **6** ✅ | Terminal capability: provider (process groups, timeout, cancellation, bounded output), validator (no shell, whitelist/blacklist, subcommands, workspace, environment), executor, service, usage prompt (7 tools; Git moved to its own capability in Sprint 7) |
 | **7** ✅ | Git capability (Spec Kit spec + Graphify-validated design): git provider over the terminal provider, validator (workspace, secrets, names, read-only, argument guard), repository parsers, service, 12 tools + `git_push` when enabled |
-| **8** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
-| **9** | Planner and router; checkpointing (short-term memory) and resumable sessions |
-| **10** | Multi-agent: supervisor plus architect, coder, tester and reviewer subgraphs |
-| **11** | RAG over the workspace (embeddings, vector store, code-aware chunking) |
-| **12** | Long-term memory, evaluation harness, Docker packaging, observability |
+| **8** ✅ | Project Understanding Engine (Spec Kit spec + Graphify-validated design): scanner, indexer, ecosystem plug-ins, 11 framework plug-ins, declarative rules, detector, resolver, analyzer, fingerprint cache, versioned Project Model, 7 tools; Code Intelligence's tool renamed `analyze_code` |
+| **9** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
+| **10** | Planner (fed by the Project Model) and router; checkpointing (short-term memory) and resumable sessions |
+| **11** | Multi-agent: supervisor plus architect, coder, tester and reviewer subgraphs |
+| **12** | RAG over the workspace (embeddings, vector store, code-aware chunking) |
+| **13** | Long-term memory, evaluation harness, Docker packaging, observability |
 
 ---
 

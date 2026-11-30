@@ -84,6 +84,22 @@ class GitService:
 
     # -- Inspection (US1) --------------------------------------------------------------------
 
+    async def repository(self, repository: str = ".") -> Repository:
+        """The repository containing ``repository`` (root, branch, HEAD) without listing changes:
+        a cheap probe for in-process consumers such as the project understanding engine."""
+        self._validator.check_allowed(GitOperation.STATUS)
+        root = await self._root(repository)
+        head = await self._git(root, "rev-parse", "--verify", "--quiet", "--short=7", "HEAD", check=False)
+        oid = head.stdout.strip() if head.exit_code == 0 else None
+        branch = await self._current_branch(root)
+        return Repository(
+            repository=root.relative,
+            branch=branch,
+            detached=branch is None,
+            head=oid,
+            has_commits=oid is not None,
+        )
+
     async def status(self, repository: str = ".") -> RepositoryStatus:
         self._validator.check_allowed(GitOperation.STATUS)
         root = await self._root(repository)

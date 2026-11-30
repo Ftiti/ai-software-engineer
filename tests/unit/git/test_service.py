@@ -89,9 +89,19 @@ async def test_detached_head(service: GitService, repo: Path) -> None:
     assert result.detached and result.branch is None
 
 
+async def test_repository_probe_matches_status(service: GitService, repo: Path) -> None:
+    probe = await service.repository()
+    assert probe == (await service.status()).repository
+    git(repo, "switch", "-q", "--detach", "HEAD")
+    detached = await service.repository()
+    assert detached.detached and detached.branch is None and detached.head == probe.head
+
+
 async def test_not_a_repository(service: GitService) -> None:
     with pytest.raises(NotARepository, match="is not inside a Git repository"):
         await service.status()
+    with pytest.raises(NotARepository):
+        await service.repository()
 
 
 async def test_repository_root_outside_the_workspace(tmp_path: Path, make_service: MakeService) -> None:

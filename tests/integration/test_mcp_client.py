@@ -82,5 +82,5 @@ async def test_default_tool_manager_has_capability_tools_and_no_mcp_without_conf
     settings = make_settings(mcp_config_path=tmp_path / "absent.json", fs_workspace_root=tmp_path)
     manager = await build_tool_manager(settings)
     names = {s.name for s in manager.list_tools()}
-    assert {"list_files", "read_file", "analyze_project", "find_definition"} <= names
+    assert {"list_files", "read_file", "analyze_code", "analyze_project", "find_definition"} <= names
     assert {s.source for s in manager.list_tools()} == {"local"}

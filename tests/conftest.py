@@ -24,6 +24,7 @@ _CONFIG_PREFIXES = (
     "CODE_",
     "TERMINAL_",
     "GIT_",
+    "PROJECT_",
 )
 
 

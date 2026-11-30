@@ -88,6 +88,11 @@ class CodeIntelligenceService:
     def module_dependencies(self, path: str) -> ModuleDependencies:
         return self._navigator().module_dependencies(self._analyzer.analyze_file(path).path)
 
+    def index(self, path: str = ".") -> SymbolIndex:
+        """Up-to-date index of the source files below ``path``, for in-process consumers (the project
+        understanding engine reuses it instead of parsing again)."""
+        return self._indexer.build(path)
+
     # -- Internals -------------------------------------------------------------------------------
 
     def _index(self) -> SymbolIndex:

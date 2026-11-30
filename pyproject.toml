@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "python-dotenv>=1.2.4",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -54,6 +55,10 @@ python_version = "3.11"
 strict = true
 packages = ["app"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["yaml", "yaml.*"]
+ignore_missing_imports = true
 
 [tool.uv.sources]
 ai-software-engineer = { workspace = true }

@@ -34,11 +34,11 @@ class CodeIntelligenceTool(CapabilityTool[InputT]):
         self._service = service
 
 
-class AnalyzeProjectTool(CodeIntelligenceTool[AnalyzeProjectRequest]):
-    name = "analyze_project"
+class AnalyzeCodeTool(CodeIntelligenceTool[AnalyzeProjectRequest]):
+    name = "analyze_code"
     description = (
         "Overview of the project's source code: languages, number of classes/functions, and every "
-        "module with its path. Start here to understand an unfamiliar project."
+        "module with its path. For frameworks, architecture and dependencies use analyze_project."
     )
     input_model = AnalyzeProjectRequest
 
@@ -143,7 +143,7 @@ class ModuleDependenciesTool(CodeIntelligenceTool[ModuleDependenciesRequest]):
 
 
 TOOL_CLASSES: tuple[type[CodeIntelligenceTool[Any]], ...] = (
-    AnalyzeProjectTool,
+    AnalyzeCodeTool,
     AnalyzeFileTool,
     FindSymbolTool,
     FindClassTool,
