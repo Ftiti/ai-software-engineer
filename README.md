@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 8.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries five capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, and a project understanding engine that turns a repository into a reusable Project Model. Tools are not yet connected to the agent graph; no memory or multi-agent yet.
+> **Status: Sprint 9.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries six capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, and a Planner Engine that turns a request into a validated execution plan (without executing anything). Tools are not yet connected to the agent graph; no memory or multi-agent yet.
 
 ---
 
@@ -85,6 +85,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 │   terminal                    │                              │
 │   git                         │                              │
 │   project (understanding)     │                              │
+│   planning ─► app/planning/   │                              │
 ├───────────────────────────────┴──────────────────────────────┤
 │  providers/   llm/  mcp/  filesystem/  terminal/  git/       │
 │               embeddings/  vectorstore/                      │
@@ -98,7 +99,8 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/config/` | Typed settings (`pydantic-settings`) loaded from the environment and `.env`. The only place that reads environment variables. |
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
 | `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities and the tool manager. |
-| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/` and `project/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability) and [Project Understanding Engine](#project-understanding-engine). |
+| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine) and [Planner Engine](#planner-engine). |
+| `app/planning/` | Planner Engine core: request understanding, strategies, task graph, dependency resolution, scheduling, estimation, validation. Imports no capability, tool or OS provider; never executes. See [Planner Engine](#planner-engine). |
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
 | `app/providers/terminal/` | The only code that starts operating-system processes. |
 | `app/providers/git/` | Talks to the git executable, through the terminal provider. |
@@ -107,7 +109,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
 | `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
-| `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root), `planner.py` (planned). |
+| `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root). Planning lives in `app/planning/`. |
 | `app/memory/` | Short-term memory (LangGraph checkpointer) and long-term memory (LangGraph store). |
 | `app/rag/` | Codebase indexing, chunking and retrieval. |
 | `app/prompts/` | Prompt templates, versioned separately from code. |
@@ -128,7 +130,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
           │                                         │
           │      {"messages": [AIMessage(name=…)]} ◄┘   (appended by add_messages)
           │
-   route_after_agent ──► END   (Sprint 9 adds: ──► tools ──► agent)
+   route_after_agent ──► END   (Sprint 10 adds: ──► tools ──► agent)
 ```
 
 - `build_graph(agent)` only wires nodes. It never creates providers or agents; `app/container.py` does.
@@ -196,6 +198,12 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `PROJECT_MAX_KEY_FILE_BYTES` | `262144` | Larger manifests or configuration files are skipped with a warning |
 | `PROJECT_CACHE_SIZE` | `8` | Analyzed projects kept in memory (LRU) |
 | `PROJECT_CODE_INSIGHT` | `true` | Use code intelligence for application entry points and naming conventions |
+| `PLANNING_USE_LLM` | `true` | The LLM understands requests; `false` = keyword rules only |
+| `PLANNING_LLM_TIMEOUT` | `45` | Seconds to understand a request (retries included); beyond, rules take over. Must stay below `TOOL_TIMEOUT` (checked at startup) |
+| `PLANNING_LLM_RETRIES` | `1` | Retries when the LLM's answer is not valid |
+| `PLANNING_MAX_REQUEST_CHARS` | `4000` | Longer requests are truncated, with a warning |
+| `PLANNING_MAX_TASKS` | `60` | A plan with more tasks is invalid |
+| `PLANNING_PLAN_STORE_SIZE` | `32` | Plans kept for `explain_plan` / `validate_plan` by `plan_id` |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
 
 ---
@@ -490,7 +498,7 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
 - **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
-- **Planner and supervisor (Sprints 10–11)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Planner (Sprint 9, done) and supervisor (Sprint 11)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -804,6 +812,155 @@ Run the demo on this repository: `uv run python scripts/test_tools.py project`.
 
 ---
 
+## Planner Engine
+
+The Planner is the brain of the agent: it turns a request ("add authentication", "fix the crash when the cart is empty", "migrate to the next major version", "document the API") into a structured, validated **execution plan**.
+
+**It never executes.** It calls no tool, runs no command and changes no file. Execution belongs to the future Supervisor Agent. Every step that would change the project is marked as needing the developer's **approval**.
+
+It works for every kind of project. Nothing in it is specific to a language or a framework: project specifics come from the Project Model of Sprint 8.
+
+It was built with the Spec Kit workflow, and the specification and diagrams were approved before any code was written. Everything is in [specs/003-planner-engine/](specs/003-planner-engine/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 8 diagrams: workflow, task graph, state machine, component, class, sequence, dependency, pipeline;
+- the Graphify validation before and after implementation ([validation report](specs/003-planner-engine/graphify/validation.md)).
+
+| Tool | What it does |
+|---|---|
+| `create_plan` | request (+ `path`, + `answers`) ─► `ExecutionPlan`; status `ready`, or `needs_clarification` with questions |
+| `analyze_request` | what the request means: goal, kind of work, targets, technologies, constraints, assumptions, questions, confidence |
+| `estimate_complexity` | complexity (low ─► very_high), duration range, confidence and reasons, plan-wide and per task |
+| `validate_plan` | checks a plan (by `plan_id`, or a full plan edited by hand) and lists every problem |
+| `explain_plan` | the plan in plain words (≤ 400 words): steps, order, risks, approvals |
+
+### How a request becomes a plan
+
+```
+request ─► guard ─► context ─► understand ─► questions? ─► strategy ─► dependencies ─► schedule
+        ─► estimate ─► risks · approvals · validation steps ─► validate ─► ExecutionPlan
+```
+
+1. **Guard.** Empty or meaningless requests are refused; very long ones are truncated, with a warning.
+2. **Context.** The Project Model is read (read-only, cached): type, frameworks, units, entry points, real commands.
+3. **Understand** (`interpreter.py`):
+   - the LLM turns the request (any language) into a validated `RequestAnalysis`, at temperature 0;
+   - an invalid answer is retried once with the error;
+   - if the LLM fails, keeps answering invalid JSON or exceeds `PLANNING_LLM_TIMEOUT`, keyword rules take over, with low confidence and a warning;
+   - each request is interpreted once per session.
+4. **Ask before guessing.** Missing information that changes the plan becomes a **question**, with suggestions taken from the project. The plan's status is then `needs_clarification`, and the developer answers with `answers: {"Q1": "..."}`. Minor gaps become stated **assumptions**.
+5. **Strategy** (`strategy/`): the kind of work selects how it is broken into tasks.
+6. **Dependencies** (`dependency_resolver.py`, `task_graph.py`): edges declared by the strategy, plus edges implied by kinds of work. Cycles and unknown references are errors; redundant edges are removed.
+7. **Schedule** (`scheduler.py`): topological order (deterministic), stages of tasks that could run in parallel, critical path.
+8. **Estimate** (`estimator.py`): per task and for the plan, with reasons.
+9. **Validate** (`validator.py`): every plan is checked before it is returned.
+
+Same analysis + same project state ─► same plan, same `plan_id`.
+
+### Planning strategies
+
+| Strategy | Kind of work | Steps |
+|---|---|---|
+| `feature` | feature | analyze ─► inspect each area concerned ─► design ─► implement ─► write tests ─► run tests ─► document ─► review ─► report |
+| `bug_fix` | bug fix | analyze ─► reproduce ─► locate ─► root cause ─► failing test ─► fix ─► regression tests ─► review ─► report |
+| `refactoring` | refactoring | analyze ─► map code and callers ─► baseline tests ─► plan small steps ─► refactor ─► run tests ─► review ─► report |
+| `migration` | migration | analyze ─► inventory dependencies ─► breaking changes ─► baseline tests ─► upgrade versions ─► adapt code ─► update tests ─► run tests ─► migration report |
+| `documentation` | documentation | analyze ─► existing docs ─► read the code ─► outline ─► write ─► review |
+| `software_engineering` | testing, analysis, anything else (default) | analyze ─► inspect ─► design ─► change ─► tests ─► verify ─► review ─► report |
+
+Strategies name kinds of work, never frameworks: "run the tests" becomes `python manage.py test` on a Django project and `npm test` on a NestJS one, because the command comes from the Project Model.
+
+Adding a strategy is one class and one registration; a test registers a "security audit" strategy to prove it:
+
+```python
+class AuditStrategy(PlanningStrategy):
+    name = "security_audit"
+    kinds = frozenset({WorkKind.ANALYSIS})
+
+    def draft(self, analysis, context):
+        return [
+            TaskDraft(key="scan", title="Scan dependencies", kind=TaskKind.ANALYZE),
+            TaskDraft(key="report", title="Write the audit report", kind=TaskKind.REPORT),
+        ]
+
+
+planner.strategies.register(AuditStrategy())
+```
+
+### Execution plans
+
+```
+ExecutionPlan (schema_version "1.0", plan_id, status: ready | needs_clarification | invalid)
+├── goal, request, analysis (kind, targets, technologies, versions, confidence, interpreter)
+├── context                 the project as the planner saw it
+├── required_capabilities   filesystem, code_intelligence, terminal, git, project (by name)
+├── tasks                   in execution order: id, kind, title, targets, capabilities, depends_on,
+│                           modifies, requires_approval, estimate, validation, reason
+├── dependencies, stages, critical_path
+├── risks                   description, likelihood, impact, mitigation, tasks
+├── approvals               every task that modifies the project
+├── validation_steps, expected_result, estimate
+└── questions, assumptions, warnings, errors
+```
+
+Every task, dependency (`declared`, `after-analysis`, `after-change`...), estimate and risk says **why** it exists.
+
+The plan for "add a cache to the tool manager", as `explain_plan` presents it (run on this repository):
+
+```
+Goal: Add a cache to the tool manager.
+Strategy 'feature' for a library project: 9 tasks in 8 stages, about 99-354 minutes (high complexity, confidence 50%).
+Steps:
+T01. Analyze the project
+T02. Inspect the code affected by the request after T01
+T03. Design: add a cache to the tool manager after T02
+T04. Implement: add a cache to the tool manager after T03 [needs your approval]
+T05. Write tests for the feature after T04 [needs your approval]
+T06. Run the test suite after T05
+T07. Document the feature after T04 [needs your approval]
+T08. Review the changes after T06, T07
+T09. Report the result after T08
+Nothing is changed without your approval: 3 steps need it.
+```
+
+### Task graph
+
+The tasks form a directed acyclic graph. The strategy declares some edges and the kinds of work imply the others:
+
+| Rule | A task of kind... | depends on... |
+|---|---|---|
+| after-analysis | inspect | the last analyze |
+| after-inspection | design | every analyze/inspect since the last design |
+| after-preparation | implement, fix, migrate, configure | the last design, else the last analyze/inspect |
+| after-change | test, document, verify | the last code change |
+| wrap-up | review, report | every earlier task nothing depends on yet |
+
+The scheduler orders the graph:
+- **stages** group tasks whose dependencies are all in earlier stages, so they could run in parallel (e.g. the inspections);
+- the **critical path** is the longest chain by estimated duration, and it sets the plan's duration.
+
+The validator rejects:
+- cycles and unknown or out-of-order dependencies;
+- duplicate ids and plans with more than `PLANNING_MAX_TASKS` tasks;
+- a task that modifies the project without approval;
+- a code change that nothing verifies;
+- a capability that does not exist. A capability that exists but is disabled is only a warning.
+
+### Integration with the future Supervisor Agent
+
+- **In-process contract.** `plan = await planner.plan(request, path, answers)`, `planner.validate(plan)`, `planner.explain(plan)`. The Supervisor receives the versioned `ExecutionPlan` directly; the tools are for agents.
+- **Execution.** The Supervisor walks the plan in order (stage by stage):
+  - it gives each task to the specialist that has its `capabilities`;
+  - it **asks the developer for approval** before every `requires_approval` task, and runs it only if the developer agrees;
+  - it uses `validation` and `validation_steps` to decide whether a task succeeded.
+
+  The states after `ready` in the lifecycle diagram (approved, executing, done, failed) belong to that sprint.
+- **No coupling.** The planning core (`app/planning/`) imports no capability, tool, graph, agent or OS provider. Its only outside dependency is the LLM abstraction, which reaches nothing but the configuration (Graphify-checked). Capabilities are named, never imported. The thin `app/capabilities/planning/` package exposes the tools and adapts the Project Model.
+
+Run the demo on this repository (uses the configured LLM; on a slow local model the rules take over after `PLANNING_LLM_TIMEOUT`): `uv run python scripts/test_tools.py planning`.
+
+---
+
 ## MCP strategy
 
 MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
@@ -821,9 +978,9 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
-1. **Single agent (Sprints 1–9).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 9, a tool node that calls `ToolManager`.
-2. **Plan and execute (Sprint 10).** The planner starts from the Project Model (`analyze_project`). `planner.py` splits a request into steps, and `router.py` loops through the steps and stops when a step fails.
-3. **Supervisor and specialists (Sprint 11+).** Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+1. **Single agent (Sprints 1–10).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 10, a tool node that calls `ToolManager`.
+2. **Plan, approve, execute (Sprint 11).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
+3. **Supervisor and specialists (Sprint 12+).** Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -841,11 +998,12 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **6** ✅ | Terminal capability: provider (process groups, timeout, cancellation, bounded output), validator (no shell, whitelist/blacklist, subcommands, workspace, environment), executor, service, usage prompt (7 tools; Git moved to its own capability in Sprint 7) |
 | **7** ✅ | Git capability (Spec Kit spec + Graphify-validated design): git provider over the terminal provider, validator (workspace, secrets, names, read-only, argument guard), repository parsers, service, 12 tools + `git_push` when enabled |
 | **8** ✅ | Project Understanding Engine (Spec Kit spec + Graphify-validated design): scanner, indexer, ecosystem plug-ins, 11 framework plug-ins, declarative rules, detector, resolver, analyzer, fingerprint cache, versioned Project Model, 7 tools; Code Intelligence's tool renamed `analyze_code` |
-| **9** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
-| **10** | Planner (fed by the Project Model) and router; checkpointing (short-term memory) and resumable sessions |
-| **11** | Multi-agent: supervisor plus architect, coder, tester and reviewer subgraphs |
-| **12** | RAG over the workspace (embeddings, vector store, code-aware chunking) |
-| **13** | Long-term memory, evaluation harness, Docker packaging, observability |
+| **9** ✅ | Planner Engine (Spec Kit spec + Graphify-validated design, approved before coding): LLM request understanding with clarifying questions and rule fallback, 6 planning strategies, task graph, dependency resolver, scheduler (stages, critical path), estimator, validator, approvals for every modifying task, deterministic `plan_id`, 5 tools; never executes |
+| **10** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
+| **11** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
+| **12** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor |
+| **13** | RAG over the workspace (embeddings, vector store, code-aware chunking) |
+| **14** | Long-term memory, evaluation harness, Docker packaging, observability |
 
 ---
 

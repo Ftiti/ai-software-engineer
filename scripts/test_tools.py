@@ -1,12 +1,14 @@
 """Manual check of the tool pipeline on the real workspace (FS_WORKSPACE_ROOT, default: here).
 
 Builds the tool manager exactly like the application (capability tools + MCP tools), lists
-the tools, then runs safe requests (files, code intelligence, terminal, git, project understanding),
+the tools, then runs safe requests (files, code intelligence, terminal, git, project understanding,
+planning),
 including refused ones.
 
 Usage:
     uv run python scripts/test_tools.py            # every demo request
     uv run python scripts/test_tools.py project    # project understanding only, full summary
+    uv run python scripts/test_tools.py planning   # planner only (uses the configured LLM)
 """
 
 import asyncio
@@ -57,6 +59,15 @@ PROJECT_REQUESTS = [
     ToolRequest(tool_name="analyze_project", arguments={"path": "app/tools"}),  # climbs to the root, cached
     ToolRequest(tool_name="analyze_project", arguments={"path": "../"}),  # outside: refused
 ]
+PLANNING_REQUESTS = [
+    ToolRequest(tool_name="analyze_request", arguments={"request": "ajoute un cache au tool manager"}),
+    ToolRequest(tool_name="create_plan", arguments={"request": "add a cache to the tool manager"}),
+    ToolRequest(tool_name="create_plan", arguments={"request": "migrate to the latest version"}),  # asks
+    ToolRequest(
+        tool_name="estimate_complexity", arguments={"request": "fix the crash when a tool times out"}
+    ),
+    ToolRequest(tool_name="create_plan", arguments={"request": ""}),  # empty: refused
+]
 
 
 def summarize(output: object, limit: int = 160) -> str:
@@ -66,7 +77,10 @@ def summarize(output: object, limit: int = 160) -> str:
 
 async def main(argv: list[str]) -> int:
     only_project = argv[1:] == ["project"]
-    requests = PROJECT_REQUESTS if only_project else DEMO_REQUESTS + PROJECT_REQUESTS
+    only_planning = argv[1:] == ["planning"]
+    if only_planning:
+        return await plan_demo()
+    requests = PROJECT_REQUESTS if only_project else DEMO_REQUESTS + PROJECT_REQUESTS + PLANNING_REQUESTS
     settings = get_settings()
     manager = await build_tool_manager(settings)
 
@@ -87,6 +101,26 @@ async def main(argv: list[str]) -> int:
             else f"ERROR {result.error}"
         )
         print(f"  {request.tool_name}({arguments})\n      {status}")
+    return 0
+
+
+async def plan_demo() -> int:
+    """Plans a few requests and explains the first plan. Nothing is executed or changed."""
+    manager = await build_tool_manager(get_settings())
+    for request in PLANNING_REQUESTS:  # one at a time: a local model on CPU serves one request at once
+        result = await manager.execute(request)
+        print(f"\n{request.tool_name}({request.arguments})")
+        if not result.ok:
+            print(f"  ERROR {result.error}")
+            continue
+        output = result.output
+        if request.tool_name == "create_plan" and output["status"] == "ready":
+            explained = await manager.execute(
+                ToolRequest(tool_name="explain_plan", arguments={"plan_id": output["plan_id"]})
+            )
+            print(explained.output["explanation"] if explained.ok else explained.error)
+        else:
+            print("  " + summarize(output, 600))
     return 0
 
 

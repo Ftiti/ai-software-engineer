@@ -205,3 +205,57 @@ def test_project_pipeline_has_no_framework_or_ecosystem_knowledge(name: str) -> 
     ]
     leaks = {word for word in ECOSYSTEM_WORDS for text in literals if word in text}
     assert not leaks, f"{name} knows about {leaks}; move it to frameworks/, ecosystems/ or rules.py"
+
+
+PLANNING = APP / "planning"
+PLANNING_SOURCES = sorted(PLANNING.rglob("*.py"))
+
+
+@pytest.mark.parametrize("path", PLANNING_SOURCES, ids=lambda p: str(p.relative_to(PLANNING)))
+def test_the_planner_cannot_execute_anything(path: Path) -> None:
+    """No tool system, capability, graph, agent or OS provider: the planner only plans (FR-019)."""
+    forbidden = ("app.tools", "app.capabilities", "app.orchestration", "app.agents", "app.memory")
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or (m.startswith("app.providers") and not m.startswith("app.providers.llm"))
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}; the planner never executes"
+
+
+PURE_PLANNING = [
+    *sorted((PLANNING / "strategy").glob("*.py")),
+    *(
+        PLANNING / name
+        for name in (
+            "task.py",
+            "task_graph.py",
+            "dependency_resolver.py",
+            "scheduler.py",
+            "estimator.py",
+            "validator.py",
+            "schemas.py",
+        )
+    ),
+]
+
+
+@pytest.mark.parametrize("path", PURE_PLANNING, ids=lambda p: str(p.relative_to(PLANNING)))
+def test_planning_logic_is_pure(path: Path) -> None:
+    """Strategies, graph, scheduling, estimation and validation use no provider at all (deterministic)."""
+    used = {m for m in imported_modules(path) if m.startswith("app.providers")}
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+def test_the_planning_core_knows_capabilities_only_through_the_planning_capability() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if PLANNING not in p.parents and any(m.startswith("app.planning") for m in imported_modules(p))
+    )
+    assert users == [
+        "capabilities/planning/capability.py",
+        "capabilities/planning/context.py",
+        "capabilities/planning/tool.py",
+    ]

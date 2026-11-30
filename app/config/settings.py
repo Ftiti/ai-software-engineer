@@ -246,6 +246,15 @@ class Settings(BaseSettings):
         "var",
     ]
 
+    # Planner engine. Plans only: it never executes, calls tools or changes files.
+    planning_use_llm: bool = True  # the LLM understands requests; false = rule-based interpretation only
+    planning_llm_retries: int = Field(default=1, ge=0, le=3)  # retries when the LLM answer is invalid
+    # Seconds for understanding a request (retries included); beyond, rules take over. Below TOOL_TIMEOUT.
+    planning_llm_timeout: float = Field(default=45.0, gt=0)
+    planning_max_request_chars: int = Field(default=4000, gt=0)  # longer requests are truncated
+    planning_max_tasks: int = Field(default=60, gt=0)  # a plan with more tasks is invalid
+    planning_plan_store_size: int = Field(default=32, gt=0)  # plans kept for explain_plan / validate_plan
+
     # MCP
     mcp_config_path: Path = Path("mcp_servers.json")
 
@@ -262,6 +271,9 @@ class Settings(BaseSettings):
             and max(self.git_timeout, self.git_network_timeout) >= self.tool_timeout
         ):
             raise ValueError("GIT_TIMEOUT and GIT_NETWORK_TIMEOUT must be lower than TOOL_TIMEOUT")
+        if self.tool_timeout is not None and self.planning_llm_timeout >= self.tool_timeout:
+            # Otherwise the tool would be cancelled before the planner can fall back to its rules.
+            raise ValueError("PLANNING_LLM_TIMEOUT must be lower than TOOL_TIMEOUT")
         return self
 
 

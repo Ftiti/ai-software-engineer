@@ -1,7 +1,7 @@
 """Composition root: the one place where the application's objects are created and wired.
 
     Settings -> create_llm_provider -> LLMProvider -> BaseAgent -> build_graph -> graph
-    Settings -> capabilities (filesystem, code intelligence, terminal, git, project) + MCP tools
+    Settings -> capabilities (filesystem, code intelligence, terminal, git, project, planning) + MCP tools
              -> ToolRegistry
              -> ToolManager
 
@@ -19,6 +19,7 @@ from app.capabilities.code_intelligence import (
 )
 from app.capabilities.filesystem import build_filesystem_capability, build_filesystem_service
 from app.capabilities.git import GitService, build_git_capability, build_git_service
+from app.capabilities.planning import build_planner, build_planning_capability
 from app.capabilities.project import build_project_capability, build_project_service
 from app.capabilities.terminal import build_terminal_capability, build_terminal_service
 from app.config import Settings, get_settings
@@ -40,13 +41,14 @@ def build_application(settings: Settings | None = None) -> AgentGraph:
     return build_graph(build_agent(settings))
 
 
-def build_capabilities(settings: Settings) -> list[Capability]:
+def build_capabilities(settings: Settings, *, llm: LLMProvider | None = None) -> list[Capability]:
     """Capabilities offered to agents. Each new capability is added to this list.
 
     The filesystem service is shared: code intelligence reads the project through it, and the
     terminal and git capabilities use its validator, so every capability has the same workspace
     and the same secrets. Terminal commands and git run through one process provider. The project
-    understanding engine reuses the filesystem, code intelligence and git services.
+    understanding engine reuses the filesystem, code intelligence and git services; the planner
+    reads its Project Model and understands requests with ``llm`` (default: the configured provider).
     """
     files = build_filesystem_service(settings)
     processes = LocalTerminalProvider()
@@ -62,7 +64,13 @@ def build_capabilities(settings: Settings) -> list[Capability]:
     if settings.git_enabled:
         git = build_git_service(settings, files.validator, terminal=processes)
         capabilities.append(build_git_capability(git, allow_push=settings.git_allow_push))
-    capabilities.append(build_project_capability(build_project_service(settings, files, code=code, git=git)))
+    project = build_project_service(settings, files, code=code, git=git)
+    capabilities.append(build_project_capability(project))
+    if settings.planning_use_llm and llm is None:
+        llm = create_llm_provider(settings)  # no connection until a request is planned
+    names = [c.name for c in capabilities]
+    planner = build_planner(settings, llm=llm, project=project, capabilities=names)
+    capabilities.append(build_planning_capability(planner, store_size=settings.planning_plan_store_size))
     return capabilities
 
 
