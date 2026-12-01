@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 10.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries seven capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), and a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings). Tools are not yet connected to the agent graph; no memory or multi-agent yet.
+> **Status: Sprint 11.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). Tools are not yet connected to the agent graph; no multi-agent yet.
 
 ---
 
@@ -75,9 +75,9 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 │  agents/          supervisor · architect · coder · tester ·  │
 │                   reviewer          (prompts/ feeds these)   │
 ├───────────────────────────────┬──────────────────────────────┤
-│  tools/                       │  memory/        rag/         │
-│   registry · manager ·        │                              │
-│   adapters (local, mcp)       │                              │
+│  tools/                       │  memory/  (Memory Engine)    │
+│   registry · manager ·        │  knowledge/                  │
+│   adapters (local, mcp)       │  planning/                   │
 ├───────────────────────────────┤                              │
 │  capabilities/                │                              │
 │   filesystem                  │                              │
@@ -86,10 +86,11 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 │   git                         │                              │
 │   project (understanding)     │                              │
 │   knowledge ─► app/knowledge/ │                              │
+│   memory ─► app/memory/       │                              │
 │   planning ─► app/planning/   │                              │
 ├───────────────────────────────┴──────────────────────────────┤
 │  providers/   llm/  mcp/  filesystem/  terminal/  git/       │
-│               embeddings/  vectorstore/                      │
+│               embeddings/  vectorstore/  memorystore/        │
 ├──────────────────────────────────────────────────────────────┤
 │  config/   models/   utils/          (shared by all layers)  │
 └──────────────────────────────────────────────────────────────┘
@@ -100,20 +101,21 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/config/` | Typed settings (`pydantic-settings`) loaded from the environment and `.env`. The only place that reads environment variables. |
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
 | `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities and the tool manager. |
-| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine) and [Planner Engine](#planner-engine). |
-| `app/knowledge/` | Knowledge Engine core: loaders, chunker, embedding service, indexer, retriever, ranking, caches, source ports. Imports no capability, tool or concrete provider. See [Knowledge Engine](#knowledge-engine). |
+| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/`, `memory/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine), [Memory Engine](#memory-engine) and [Planner Engine](#planner-engine). |
+| `app/knowledge/` | Knowledge Engine core: loaders, chunker, indexer, retriever, ranking, caches, source ports. Imports no capability, tool or concrete provider. See [Knowledge Engine](#knowledge-engine). |
 | `app/planning/` | Planner Engine core: request understanding, strategies, task graph, dependency resolution, scheduling, estimation, validation. Imports no capability, tool or OS provider; never executes. See [Planner Engine](#planner-engine). |
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
 | `app/providers/terminal/` | The only code that starts operating-system processes. |
 | `app/providers/git/` | Talks to the git executable, through the terminal provider. |
 | `app/providers/mcp/` | MCP client side: `transport.py` (stdio, HTTP, SSE, WebSocket), `config.py` (the `mcpServers` file), `registry.py` (known servers), `client.py` (`connect` / `list_tools` / `execute_tool`). |
-| `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`. |
+| `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`; the shared `EmbeddingService` (batching, concurrency, normalisation) used by knowledge and memory. |
 | `app/providers/vectorstore/` | `VectorStore` abstraction + Chroma, Qdrant, in-memory; factory by `KNOWLEDGE_VECTOR_STORE`; the on-disk index. |
+| `app/providers/memorystore/` | `MemoryRepository` abstraction + SQLite (FTS5, WAL) and in-process repositories; the memory database. The only place that imports `sqlite3`. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
 | `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
 | `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root). Planning lives in `app/planning/`. |
-| `app/memory/` | Short-term memory (LangGraph checkpointer) and long-term memory (LangGraph store). |
+| `app/memory/` | Memory Engine core: five memory types behind one interface, retriever, summarizers, compression, redaction, cache. Imports no capability, tool or concrete provider. See [Memory Engine](#memory-engine). |
 | `app/prompts/` | Prompt templates, versioned separately from code. |
 | `app/models/` | Shared Pydantic domain models, e.g. plans and task results (planned). |
 | `app/utils/` | Small helpers with no dependencies. |
@@ -132,7 +134,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
           │                                         │
           │      {"messages": [AIMessage(name=…)]} ◄┘   (appended by add_messages)
           │
-   route_after_agent ──► END   (Sprint 11 adds: ──► tools ──► agent)
+   route_after_agent ──► END   (Sprint 12 adds: ──► tools ──► agent)
 ```
 
 - `build_graph(agent)` only wires nodes. It never creates providers or agents; `app/container.py` does.
@@ -219,6 +221,19 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `KNOWLEDGE_TOP_K` / `KNOWLEDGE_MAX_TOP_K` | `8` / `50` | Default and maximum results |
 | `KNOWLEDGE_CONTEXT_CHARS` | `6000` | Default size of a `retrieve_context` block |
 | `KNOWLEDGE_MIN_SCORE` | `0.0` | Results below this final score are dropped |
+| `MEMORY_ENABLED` | `true` | Register the memory tools |
+| `MEMORY_DIR` | `~/.local/share/ai-software-engineer/memory` | Where `memory.db` lives (owner-only), outside the project |
+| `MEMORY_BACKEND` | `sqlite` | `sqlite` \| `memory` (in-process, lost at exit) |
+| `MEMORY_TTL_WORKING` / `_SESSION` / `_CONVERSATION` | `3600` / `604800` / `2592000` | Default lifetimes in seconds |
+| `MEMORY_TTL_PROJECT` / `MEMORY_TTL_LONG_TERM` | `0` / `0` | `0` = never expires |
+| `MEMORY_CONVERSATION_MAX_MESSAGES` / `MEMORY_CONVERSATION_KEEP_RECENT` | `60` / `20` | Compress a conversation above this many messages; keep the most recent ones |
+| `MEMORY_SUMMARY_TIMEOUT` | `40` | Seconds for an LLM summary; beyond, the extractive summary is used. Below `TOOL_TIMEOUT` (checked at startup) |
+| `MEMORY_SEMANTIC` | `true` | Embed memories (knowledge embedding provider and vector store) for semantic recall |
+| `MEMORY_MAX_CONTENT_CHARS` | `8000` | Longer memories are truncated (flagged in their metadata) |
+| `MEMORY_CONTEXT_CHARS` | `4000` | Default size of an agent's memory context |
+| `MEMORY_TOP_K` / `MEMORY_MAX_TOP_K` | `8` / `50` | Default and maximum recall results |
+| `MEMORY_PURGE_INTERVAL` | `600` | Seconds between automatic purges of expired memories |
+| `MEMORY_WEIGHTS` | `{"semantic":0.45,"keyword":0.25,"recency":0.15,"importance":0.15}` | Recall score weights (JSON) |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
 
 ---
@@ -507,13 +522,13 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 - **Clean environment.** Commands receive only `TERMINAL_INHERITED_ENV` from the host, so API keys and tokens in the agent's environment do not leak. Variables that change what runs (`PATH`, `LD_PRELOAD`, `GIT_*`...) cannot be set. `NO_COLOR`, `PAGER=cat` and `GIT_TERMINAL_PROMPT=0` keep commands non-interactive.
 - **Limits.** Timeout per command (max `TERMINAL_MAX_TIMEOUT`, below `TOOL_TIMEOUT`); output capped per stream, keeping the beginning and the end; cancellation and timeout kill child processes too.
 
-**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 12), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
+**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 15), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
 
 ### Integration with the next sprints
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
 - **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
-- **Planner (Sprint 9, done) and supervisor (Sprint 12)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Planner (Sprint 9, done) and supervisor (Sprint 13)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -1102,6 +1117,100 @@ Run the demo on this repository (Ollama with `nomic-embed-text`): `uv run python
 
 ---
 
+## Memory Engine
+
+The memory of the platform: what agents should **not forget** between messages, sessions and restarts. The conversation, the decisions taken on a project, the developer's preferences, the current task. Any future agent (Supervisor, Architect, Coder, Tester, Reviewer) gets its context from one engine, without architectural change.
+
+It was built with the Spec Kit workflow; the specification, diagrams and constitution amendment 1.2.0 were approved before any code was written. Everything is in [specs/005-memory-engine/](specs/005-memory-engine/):
+
+- spec, plan, research, data model, contracts and tasks;
+- diagrams: memory architecture, retrieval pipeline, memory flow, storage, class, sequence;
+- the Graphify validation before and after implementation ([validation report](specs/005-memory-engine/graphify/validation.md)).
+
+| Tool | What it does |
+|---|---|
+| `remember` | stores a memory (default: a project decision); `subject` makes it replace the previous decision on the same subject; secrets are redacted |
+| `recall` | ranked memories for a question, with the parts of each score and the reasons; filters `types`, `kinds`, `tags`, `k` |
+| `forget` | deletes a memory by id |
+| `summarize_memory` | a short summary of the conversation (default), the project's memories or the long-term preferences |
+
+Conversation messages are recorded by the orchestration (`engine.record_message(...)`), not by the LLM.
+
+### Memory architecture
+
+```
+tools (remember · recall · forget · summarize_memory)        agents / orchestration (in-process)
+                 └──────────────────────┬─────────────────────────────┘
+                                   MemoryEngine  (facade: remember, record_message, recall, update,
+                                        │          forget, summarize, context, purge_expired)
+          ┌──────────────────┬──────────┴──────────┬────────────────────┐
+     MemoryManager      MemoryRetriever     CompressionPolicy       RecallCache
+   (type ─► store,      (meaning + words    (rolling summary,       (until memory
+    scope rules,         + recency +         decisions kept)          changes)
+    lazy purge)          importance)               │
+          │                    │             Summarizer: LLM ─► extractive fallback
+   5 stores, one interface (BaseMemoryStore): store · retrieve · update · delete · search · summarize · list
+          │                                        │
+   Redactor (secrets ─► [REDACTED])          SemanticIndex (shared EmbeddingService + VectorStore)
+          │
+   MemoryRepository  ─►  SQLite + FTS5 (~/.local/share/ai-software-engineer/memory/memory.db)
+                     ─►  in-process (working memory, tests)
+```
+
+- **Ports, not vendors**: the core (`app/memory/`) depends on `MemoryRepository`, `SemanticIndex`, `Summarizer` and `Clock`. The composition root injects SQLite, the knowledge embedding provider and vector store, and the configured LLM. Architecture tests forbid the core from importing a capability, tool, graph, agent, another engine, `sqlite3` or a concrete provider.
+- **Storage** (`app/providers/memorystore/`, constitution 1.2.0): one SQLite file, WAL mode, a full-text index (FTS5, bm25) kept in sync by triggers, a single worker thread (`asyncio.to_thread`) so the event loop never blocks and concurrent writes are serialized. The folder is `0700`, the file `0600`, outside the project. The database is opened on **first use**: building the application never creates it.
+- **Embeddings**: the `EmbeddingService` moved from the Knowledge Engine to `app/providers/embeddings/` and is shared. Memories are embedded into collections `mem_<type>_<model>` of the knowledge vector store. Embedding is best effort: if the provider is down, the memory is stored anyway (`embedded=false`) and embedded later (`embed_pending`).
+
+### Memory types
+
+All five types implement the same interface; each one only declares its kinds, scope and lifetime.
+
+| Type | Holds | Scope | Default lifetime | Persisted |
+|---|---|---|---|---|
+| `working` | the current task, intermediate notes and facts (at most 50) | task | 1 hour | no (process only) |
+| `conversation` | the messages of a session and their rolling summary | session | 30 days | yes |
+| `session` | notes, facts and tasks of a session | session | 7 days | yes |
+| `project` | decisions, conventions, facts of a project | project (shared identity with the Knowledge Engine) | never | yes |
+| `long_term` | the developer's preferences and lessons, across projects | `global` | never | yes |
+
+Every memory carries: type, scope, kind (`message`, `decision`, `fact`, `preference`, `note`, `summary`, `task`), content, role, tags, metadata, importance (default by kind: decision 0.9, preference 0.8, message 0.3…), creation and update times, optional expiration, `superseded_by` and its embedding state.
+
+- **Expiration**: expired memories are never returned (filtered in every query) and are purged automatically at most every `MEMORY_PURGE_INTERVAL` seconds.
+- **Supersession**: a decision stored with a `subject` ("database") marks the previous decision on the same subject as superseded. The old one is kept for history but is hidden from recall unless asked for.
+- **Privacy**: before anything is written or embedded, API keys (OpenAI, AWS, GitHub, Slack, Google), JWTs, private keys, passwords in URLs and `password = …` / `mot de passe : …` assignments are replaced by `[REDACTED]`, in the content and in the metadata.
+- **Pluggable**: a new memory type is one class (kinds, scope, lifetime) registered in `MEMORY_TYPES`; a new storage is one `MemoryRepository` registered with `register_backend`.
+
+### Retrieval strategy
+
+```
+query ─► filters (types, scopes, kinds, tags, since/until, alive, not superseded)
+      ─► candidates: keyword search (FTS5 bm25) ∪ semantic search (embeddings, similarity ≥ 0.2)
+      ─► score = 0.45·semantic + 0.25·keyword + 0.15·recency + 0.15·importance
+      ─► ranked hits with reasons ("similar meaning (0.73)", "matching words (1.00)", "recency 1.00", …)
+```
+
+- **keyword**: bm25 normalised among the candidates; **recency**: `0.5 ^ (age / half-life)`, with a half-life per type (working 1 h, conversation 1 day, session 3 days, project 90 days, long-term 1 year); superseded memories (when asked for) count for 30%.
+- **Empty query**: the most recent and most important memories of the scope.
+- **Degraded mode**: if the embedding provider is unavailable, recall continues on keywords with a warning.
+- **Cache**: identical questions are served from a cache that is invalidated by any change to memory.
+- **Isolation**: recall is always restricted to scopes (the project, the session, `global`), so one project's memories never appear in another.
+- **Agent context**: `engine.context(query, session=, project=, task=, max_chars=)` builds one cited block, in this order: current task, conversation summary, recent messages, relevant project decisions, preferences. Each section has a share of the budget, and unused space carries over to the next. Citations `m1=<id>` let agents refer to the memory.
+
+Measured in the tests: the expected memory ranks first for ≥ 90% of the recall questions; recall over 10,000 memories takes well under 300 ms (excluding the query embedding).
+
+### Compression strategy
+
+Long conversations would overflow any context. After each recorded message, the `CompressionPolicy` checks the session:
+
+1. **Trigger**: more than `MEMORY_CONVERSATION_MAX_MESSAGES` (60) messages.
+2. **Rolling summary**: every message except the `MEMORY_CONVERSATION_KEEP_RECENT` (20) most recent is summarized *together with the previous summary*. The new summary replaces both, with metadata (`covered`, `method`, `from`, `to`). However long the session, it is one summary plus at most 60 messages.
+3. **LLM first, extractive fallback**: the LLM writes the summary within `MEMORY_SUMMARY_TIMEOUT`. If it is slow, fails or returns nothing, an extractive summary is used instead (first request, decisions, last messages) and a warning says so. A slow local model therefore never blocks the session.
+4. **Decisions are never lost**: sentences that state a decision ("we decided…", "we use…", "let's go with…", "on a décidé…", "Decision: …") in the compressed messages are stored as **project decisions**, de-duplicated. A 500-message conversation keeps every decision it contained (tested).
+
+Run the demo (Ollama with `nomic-embed-text`; the summary uses the configured LLM): `uv run python scripts/test_tools.py memory`. It remembers decisions (one containing a key, shown `[REDACTED]`), recalls them, compresses a 100-message conversation, builds a context and then deletes what it created.
+
+---
+
 ## MCP strategy
 
 MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
@@ -1119,9 +1228,9 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
-1. **Single agent (Sprints 1–11).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 11, a tool node that calls `ToolManager`.
-2. **Plan, approve, execute (Sprint 12).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
-3. **Supervisor and specialists (Sprint 13+).** Each specialist gets context from the Knowledge Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+1. **Single agent (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 12, a tool node that calls `ToolManager`.
+2. **Plan, approve, execute (Sprint 13).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
+3. **Supervisor and specialists (Sprint 14+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -1141,10 +1250,11 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **8** ✅ | Project Understanding Engine (Spec Kit spec + Graphify-validated design): scanner, indexer, ecosystem plug-ins, 11 framework plug-ins, declarative rules, detector, resolver, analyzer, fingerprint cache, versioned Project Model, 7 tools; Code Intelligence's tool renamed `analyze_code` |
 | **9** ✅ | Planner Engine (Spec Kit spec + Graphify-validated design, approved before coding): LLM request understanding with clarifying questions and rule fallback, 6 planning strategies, task graph, dependency resolver, scheduler (stages, critical path), estimator, validator, approvals for every modifying task, deterministic `plan_id`, 5 tools; never executes |
 | **10** ✅ | Knowledge Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.1.0): embedding abstraction (Ollama, OpenAI, Gemini), vector store abstraction (Chroma, Qdrant, memory), loaders, structure-aware chunker, incremental indexer, hybrid retrieval with rank fusion, filters, ranking, cited context, 4 tools |
-| **11** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
-| **12** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
-| **13** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model and the Knowledge Engine |
-| **14** | Long-term memory, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
+| **11** ✅ | Memory Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.2.0): five memory types behind one interface, SQLite + FTS5 storage, semantic recall on the shared embedding service, explained ranking, expiration, supersession, secret redaction, rolling compression with LLM/extractive summaries, agent context, 4 tools |
+| **12** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt, conversation recorded in memory |
+| **13** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
+| **14** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model, the Knowledge Engine and the Memory Engine |
+| **15** | Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 
 ---
 

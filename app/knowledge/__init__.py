@@ -8,7 +8,7 @@ abstractions only, and reads the project through the ports of sources.py.
 
 from app.knowledge.cache import IndexVersions, LRUCache
 from app.knowledge.chunker import Chunker
-from app.knowledge.embeddings import EmbeddingService
+from app.knowledge.embeddings import KnowledgeEmbeddingService
 from app.knowledge.engine import KnowledgeEngine
 from app.knowledge.indexer import Indexer
 from app.knowledge.loaders import DocumentLoader, LoaderRegistry, default_loaders
@@ -33,10 +33,10 @@ __all__ = [
     "DocumentKind",
     "DocumentLoader",
     "DocumentSource",
-    "EmbeddingService",
     "IndexReport",
     "IndexVersions",
     "Indexer",
+    "KnowledgeEmbeddingService",
     "KnowledgeEngine",
     "LRUCache",
     "LoaderRegistry",

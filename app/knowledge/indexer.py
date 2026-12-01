@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 
 from app.knowledge.chunker import CODE_KINDS, Chunker
-from app.knowledge.embeddings import EmbeddingService
+from app.knowledge.embeddings import KnowledgeEmbeddingService
 from app.knowledge.exceptions import (
     EmbeddingError,
     KnowledgeError,
@@ -41,7 +41,7 @@ class Indexer:
         source: DocumentSource,
         loaders: LoaderRegistry,
         chunker: Chunker,
-        embeddings: EmbeddingService,
+        embeddings: KnowledgeEmbeddingService,
         store: VectorStore,
         *,
         code: CodeStructure | None = None,

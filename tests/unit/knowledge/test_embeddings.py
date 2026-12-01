@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from app.knowledge import EmbeddingService
+from app.knowledge import KnowledgeEmbeddingService
 from app.knowledge.exceptions import EmbeddingError
 from app.providers.embeddings import (
     EmbeddingProviderError,
@@ -22,7 +22,7 @@ from tests.unit.knowledge.fakes import FakeEmbeddings
 
 async def test_documents_are_batched_normalised_and_counted() -> None:
     provider = FakeEmbeddings()
-    service = EmbeddingService(provider, batch_size=4, concurrency=2)
+    service = KnowledgeEmbeddingService(provider, batch_size=4, concurrency=2)
     vectors = await service.embed_documents([f"text number {i}" for i in range(10)])
     assert provider.calls == [4, 4, 2] and service.computed == 10
     assert all(math.isclose(sum(x * x for x in v), 1.0) for v in vectors)
@@ -31,7 +31,7 @@ async def test_documents_are_batched_normalised_and_counted() -> None:
 
 async def test_query_vectors_are_cached() -> None:
     provider = FakeEmbeddings()
-    service = EmbeddingService(provider)
+    service = KnowledgeEmbeddingService(provider)
     first = await service.embed_query("how are tools registered")
     assert await service.embed_query("how are tools registered") is first
     assert service.identity == "fake:bag-of-words"
@@ -49,7 +49,7 @@ async def test_concurrency_is_bounded() -> None:
             running -= 1
             return await super().embed_documents(texts)
 
-    await EmbeddingService(Slow(), batch_size=1, concurrency=2).embed_documents(["a b"] * 8)
+    await KnowledgeEmbeddingService(Slow(), batch_size=1, concurrency=2).embed_documents(["a b"] * 8)
     assert peak == 2
 
 
@@ -59,7 +59,7 @@ async def test_provider_errors_become_knowledge_errors() -> None:
             raise EmbeddingProviderError("model not found")
 
     with pytest.raises(EmbeddingError, match="model not found"):
-        await EmbeddingService(Broken()).embed_query("x")
+        await KnowledgeEmbeddingService(Broken()).embed_query("x")
 
 
 async def test_langchain_providers_time_out_and_report_failures() -> None:

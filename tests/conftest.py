@@ -27,6 +27,7 @@ _CONFIG_PREFIXES = (
     "PROJECT_",
     "PLANNING_",
     "KNOWLEDGE_",
+    "MEMORY_",
 )
 
 

@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 
 from app.knowledge.cache import IndexVersions, LRUCache
-from app.knowledge.embeddings import EmbeddingService
+from app.knowledge.embeddings import KnowledgeEmbeddingService
 from app.knowledge.exceptions import VectorStoreUnavailable
 from app.knowledge.metadata import END, KIND, LANGUAGE, PATH, SECTION, START, to_filter
 from app.knowledge.ranking import Ranked, fuse, rank
@@ -93,7 +93,7 @@ def query_terms(query: str) -> list[str]:
 class Retriever:
     def __init__(
         self,
-        embeddings: EmbeddingService,
+        embeddings: KnowledgeEmbeddingService,
         store: VectorStore,
         *,
         versions: IndexVersions,

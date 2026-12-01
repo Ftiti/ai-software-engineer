@@ -15,7 +15,7 @@ from collections.abc import Awaitable
 from typing import TypeVar
 
 from app.knowledge.cache import IndexVersions
-from app.knowledge.embeddings import EmbeddingService
+from app.knowledge.embeddings import KnowledgeEmbeddingService
 from app.knowledge.exceptions import InvalidQuery, NotIndexed, VectorStoreUnavailable
 from app.knowledge.indexer import Indexer
 from app.knowledge.prompts import CONTEXT_ENTRY, CONTEXT_HEADER, NO_CONTEXT
@@ -43,7 +43,7 @@ class KnowledgeEngine:
         indexer: Indexer,
         retriever: Retriever,
         store: VectorStore,
-        embeddings: EmbeddingService,
+        embeddings: KnowledgeEmbeddingService,
         versions: IndexVersions,
         *,
         top_k: int = 8,

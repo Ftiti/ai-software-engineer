@@ -7,7 +7,6 @@
 """
 
 import asyncio
-import hashlib
 
 from app.capabilities.code_intelligence import CodeIntelligenceService
 from app.capabilities.code_intelligence.exceptions import CodeIntelligenceError
@@ -17,6 +16,7 @@ from app.capabilities.filesystem.exceptions import FilesystemError
 from app.capabilities.project import ProjectService
 from app.capabilities.project.detector import language_of
 from app.capabilities.project.exceptions import ProjectError
+from app.capabilities.project.identity import project_identity
 from app.knowledge.exceptions import KnowledgeError, UnreadableDocument
 from app.knowledge.sources import SourceFile, SourceSnapshot, Span
 
@@ -64,9 +64,7 @@ class ProjectDocumentSource:
             raise UnreadableDocument(str(exc)) from exc
 
     def _identity(self, root: str) -> str:
-        """Stable id of a project: the hash of its absolute folder (two checkouts are two projects)."""
-        absolute = self._files.validator.workspace_root / root
-        return hashlib.sha256(str(absolute).encode()).hexdigest()
+        return project_identity(self._files, root)
 
 
 class CodeIntelligenceStructure:

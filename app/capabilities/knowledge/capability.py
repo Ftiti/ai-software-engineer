@@ -16,9 +16,9 @@ from app.capabilities.project import ProjectService
 from app.config import Settings
 from app.knowledge import (
     Chunker,
-    EmbeddingService,
     Indexer,
     IndexVersions,
+    KnowledgeEmbeddingService,
     KnowledgeEngine,
     LoaderRegistry,
     Retriever,
@@ -41,7 +41,7 @@ def build_knowledge_engine(
     """``embeddings`` and ``store`` default to the configured ones (the store opens on first use)."""
     source = ProjectDocumentSource(project, files)
     store = store or lazy_vector_store(settings)
-    service = EmbeddingService(
+    service = KnowledgeEmbeddingService(
         embeddings or create_embedding_provider(settings),
         batch_size=settings.knowledge_embedding_batch_size,
         concurrency=settings.knowledge_embedding_concurrency,

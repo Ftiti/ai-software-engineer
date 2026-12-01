@@ -1,4 +1,4 @@
-"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendment 1.1.0)."""
+"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendments 1.1.0, 1.2.0)."""
 
 import ast
 from pathlib import Path
@@ -10,11 +10,13 @@ PROVIDERS = APP / "providers"
 LLM_SDKS = ("langchain_groq", "ollama", "openai", "groq", "google")
 EMBEDDING_CAPABLE_SDKS = ("langchain_ollama", "langchain_openai", "langchain_google_genai")
 VECTOR_SDKS = ("chromadb", "qdrant_client")
+DATABASE_MODULES = ("sqlite3",)
 # vendor package -> provider folders allowed to import it
 VENDOR_HOMES: dict[str, tuple[Path, ...]] = {
     **dict.fromkeys(LLM_SDKS, (PROVIDERS / "llm",)),
     **dict.fromkeys(EMBEDDING_CAPABLE_SDKS, (PROVIDERS / "llm", PROVIDERS / "embeddings")),
     **dict.fromkeys(VECTOR_SDKS, (PROVIDERS / "vectorstore",)),
+    **dict.fromkeys(DATABASE_MODULES, (PROVIDERS / "memorystore",)),
 }
 
 
@@ -305,4 +307,49 @@ def test_only_the_knowledge_capability_uses_the_engine() -> None:
         "capabilities/knowledge/capability.py",
         "capabilities/knowledge/source.py",
         "capabilities/knowledge/tool.py",
+    ]
+
+
+MEMORY = APP / "memory"
+MEMORY_SOURCES = sorted(MEMORY.rglob("*.py"))
+
+
+@pytest.mark.parametrize("path", MEMORY_SOURCES, ids=lambda p: str(p.relative_to(MEMORY)))
+def test_memory_core_depends_on_abstractions_only(path: Path) -> None:
+    """No capability, tool, graph, agent, planner or other engine; providers only through their public
+    packages (never the SQLite module or a concrete store); no file access."""
+    forbidden = (
+        "app.capabilities",
+        "app.tools",
+        "app.orchestration",
+        "app.agents",
+        "app.planning",
+        "app.knowledge",
+    )
+    allowed_providers = (
+        "app.providers.embeddings",
+        "app.providers.vectorstore",
+        "app.providers.memorystore",
+        "app.providers.llm",
+    )
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m in ("pathlib", "sqlite3")
+        or (m.startswith("app.providers") and m not in allowed_providers)
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+def test_only_the_memory_capability_uses_the_engine() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if MEMORY not in p.parents and any(m.startswith("app.memory") for m in imported_modules(p))
+    )
+    assert users == [
+        "capabilities/memory/capability.py",
+        "capabilities/memory/scope.py",
+        "capabilities/memory/tool.py",
     ]

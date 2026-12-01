@@ -133,7 +133,14 @@ async def test_a_failure_before_any_progress_is_an_error(make_engine: MakeEngine
 async def test_a_large_document_progresses_over_several_calls() -> None:
     """A document too big for one call is written batch by batch and finished by the next calls,
     without recomputing any embedding; it only counts as indexed once complete."""
-    from app.knowledge import Chunker, EmbeddingService, Indexer, SourceFile, SourceSnapshot, default_loaders
+    from app.knowledge import (
+        Chunker,
+        Indexer,
+        KnowledgeEmbeddingService,
+        SourceFile,
+        SourceSnapshot,
+        default_loaders,
+    )
 
     now = [0.0]
 
@@ -149,7 +156,7 @@ async def test_a_large_document_progresses_over_several_calls() -> None:
             return big
 
     store = MemoryVectorStore()
-    service = EmbeddingService(Clocked())
+    service = KnowledgeEmbeddingService(Clocked())
     indexer = Indexer(
         Source(),  # type: ignore[arg-type]
         default_loaders(),

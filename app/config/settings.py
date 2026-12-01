@@ -278,6 +278,35 @@ class Settings(BaseSettings):
     knowledge_context_chars: int = Field(default=6000, gt=0)
     knowledge_min_score: float = Field(default=0.0, ge=0.0)
 
+    # Memory engine. Memories live outside the project; secrets are redacted before storage.
+    memory_enabled: bool = True
+    memory_dir: Path = Path("~/.local/share/ai-software-engineer/memory")
+    memory_backend: str = "sqlite"  # sqlite | memory (in-process, lost at exit)
+    # Lifetimes in seconds per memory type; 0 = never expires.
+    memory_ttl_working: int = Field(default=3600, ge=0)
+    memory_ttl_conversation: int = Field(default=30 * 86400, ge=0)
+    memory_ttl_session: int = Field(default=7 * 86400, ge=0)
+    memory_ttl_project: int = Field(default=0, ge=0)
+    memory_ttl_long_term: int = Field(default=0, ge=0)
+    memory_conversation_max_messages: int = Field(default=60, ge=2)  # compress above this
+    memory_conversation_keep_recent: int = Field(default=20, ge=1)  # messages kept after compression
+    memory_summary_timeout: float = Field(
+        default=40.0, gt=0
+    )  # LLM summary; beyond, extractive. < TOOL_TIMEOUT
+    memory_semantic: bool = True  # embed memories for semantic recall (knowledge embedding provider)
+    memory_max_content_chars: int = Field(default=8000, gt=0)
+    memory_context_chars: int = Field(default=4000, gt=0)
+    memory_top_k: int = Field(default=8, gt=0)
+    memory_max_top_k: int = Field(default=50, gt=0)
+    memory_purge_interval: int = Field(default=600, ge=0)  # seconds between lazy purges of expired memories
+    # Recall score weights (semantic, keyword, recency, importance).
+    memory_weights: dict[str, float] = {
+        "semantic": 0.45,
+        "keyword": 0.25,
+        "recency": 0.15,
+        "importance": 0.15,
+    }
+
     # MCP
     mcp_config_path: Path = Path("mcp_servers.json")
 
@@ -303,6 +332,12 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "KNOWLEDGE_EMBEDDING_TIMEOUT and KNOWLEDGE_INDEX_BUDGET must be lower than TOOL_TIMEOUT"
+            )
+        if self.tool_timeout is not None and self.memory_summary_timeout >= self.tool_timeout:
+            raise ValueError("MEMORY_SUMMARY_TIMEOUT must be lower than TOOL_TIMEOUT")
+        if self.memory_conversation_keep_recent >= self.memory_conversation_max_messages:
+            raise ValueError(
+                "MEMORY_CONVERSATION_KEEP_RECENT must be lower than MEMORY_CONVERSATION_MAX_MESSAGES"
             )
         if self.knowledge_chunk_overlap >= self.knowledge_chunk_size:
             raise ValueError("KNOWLEDGE_CHUNK_OVERLAP must be lower than KNOWLEDGE_CHUNK_SIZE")

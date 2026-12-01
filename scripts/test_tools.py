@@ -2,19 +2,20 @@
 
 Builds the tool manager exactly like the application (capability tools + MCP tools), lists
 the tools, then runs safe requests (files, code intelligence, terminal, git, project understanding,
-planning),
-including refused ones.
+planning, knowledge, memory), including refused ones.
 
 Usage:
     uv run python scripts/test_tools.py            # every demo request
     uv run python scripts/test_tools.py project    # project understanding only, full summary
     uv run python scripts/test_tools.py planning   # planner only (uses the configured LLM)
     uv run python scripts/test_tools.py knowledge  # index this repository, then search it
+    uv run python scripts/test_tools.py memory     # remember, recall, compress a conversation, summarize
 """
 
 import asyncio
 import json
 import sys
+from typing import Any
 
 from app.config import get_settings
 from app.container import build_tool_manager
@@ -83,6 +84,8 @@ async def main(argv: list[str]) -> int:
         return await plan_demo()
     if argv[1:] == ["knowledge"]:
         return await knowledge_demo()
+    if argv[1:] == ["memory"]:
+        return await memory_demo()
     requests = PROJECT_REQUESTS if only_project else DEMO_REQUESTS + PROJECT_REQUESTS + PLANNING_REQUESTS
     settings = get_settings()
     manager = await build_tool_manager(settings)
@@ -154,6 +157,68 @@ async def knowledge_demo() -> int:
             f"\nretrieve_context('secret files'): {context.output['characters']} chars, "
             f"{context.output['citations']}"
         )
+    return 0
+
+
+async def memory_demo() -> int:
+    """Remembers decisions (one with a secret), recalls them, records a 100-message conversation that gets
+    compressed (LLM summary, extractive fallback), builds an agent context, then forgets everything it
+    created. Memories live in MEMORY_DIR; nothing in the project is changed."""
+    from app.capabilities.memory import build_memory_engine
+    from app.memory import MemoryKind, MemoryType
+    from app.providers.llm import create_llm_provider
+
+    settings = get_settings()
+    manager = await build_tool_manager(settings)
+    created: list[str] = []
+
+    async def run(name: str, **arguments: object) -> dict[str, object] | None:
+        result = await manager.execute(ToolRequest(tool_name=name, arguments=arguments))
+        print(f"\n{name}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})")
+        if not result.ok:
+            print(f"  ERROR {result.error}")
+            return None
+        output: dict[str, object] = result.output
+        return output
+
+    for content, subject in [
+        ("We use SQLite for the memory database", "memory database"),
+        ("Secrets are redacted before storage, e.g. api_key = sk-demo1234567890abcdef", None),
+        ("We use PostgreSQL for the memory database", "memory database"),  # supersedes the first
+    ]:
+        stored = await run("remember", content=content, subject=subject)
+        if stored:
+            created.append(str(stored["id"]))
+            print(f"  stored {stored['id']}: {stored['content']}")
+    found = await run("recall", query="which database stores the memory?", types=["project"], k=3)
+    hits: list[dict[str, Any]] = found["hits"] if found else []  # type: ignore[assignment]
+    for hit in hits:
+        print(f"  {hit['score']:.3f} {hit['item']['content']}  {hit['reasons']}")
+    if found and found.get("warnings"):
+        print(f"  warnings: {found['warnings']}")
+
+    engine = build_memory_engine(settings, llm=create_llm_provider(settings))
+    session = "demo-session"
+    report = None
+    for i in range(100):
+        content = "We decided to use uv for dependencies." if i == 10 else f"demo message {i}"
+        recorded = await engine.record_message(session, "user" if i % 2 else "assistant", content)
+        report = recorded.compression or report
+    if report:
+        print(
+            f"\ncompression: summarized={report.summarized} kept={report.kept} method={report.method} "
+            f"warnings={report.warnings}"
+        )
+    summary = await run("summarize_memory", session=session)
+    if summary:
+        print(f"  [{summary['method']}] covered={summary['covered']}\n  {str(summary['text'])[:400]}")
+    context = await engine.context("memory database", session=session, max_chars=1500)
+    print(f"\ncontext: {context.characters} chars, sections={context.sections}")
+
+    conversation = await engine._manager.store_for(MemoryType.CONVERSATION).list(session)
+    for memory_id in created + [m.id for m in conversation]:
+        await engine.forget(memory_id)
+    print(f"\ncleaned up {len(created) + len(conversation)} demo memories ({MemoryKind.MESSAGE} and others)")
     return 0
 
 
