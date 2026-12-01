@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 11.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). Tools are not yet connected to the agent graph; no multi-agent yet.
+> **Status: Sprint 12.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. No multi-agent yet.
 
 ---
 
@@ -56,6 +56,14 @@ Try the tool pipeline on this project (filesystem tools plus the tools of any MC
 uv run python scripts/test_tools.py
 ```
 
+Run a request through the Agent Runtime (plan, approvals, tools, answer). The tool loop needs a model that can call tools, e.g. `RUNTIME_LLM_MODEL=llama3.1:8b`:
+
+```bash
+uv run python scripts/run_request.py "explain how the ToolManager executes a tool"
+uv run python scripts/run_request.py "add a docstring to scripts/test_agent.py"   # asks before changing
+uv run python scripts/run_request.py --history default
+```
+
 Quality checks:
 
 ```bash
@@ -70,7 +78,10 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  orchestration/   LangGraph StateGraph · router · planner    │
+│  runtime/   AgentRuntime: lifecycle · scheduler · dispatcher │
+│             events · hooks · middleware · history (ports)    │
+├──────────────────────────────────────────────────────────────┤
+│  orchestration/   LangGraph StateGraph · router              │
 ├──────────────────────────────────────────────────────────────┤
 │  agents/          supervisor · architect · coder · tester ·  │
 │                   reviewer          (prompts/ feeds these)   │
@@ -91,6 +102,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 ├───────────────────────────────┴──────────────────────────────┤
 │  providers/   llm/  mcp/  filesystem/  terminal/  git/       │
 │               embeddings/  vectorstore/  memorystore/        │
+│               runtimestore/                                  │
 ├──────────────────────────────────────────────────────────────┤
 │  config/   models/   utils/          (shared by all layers)  │
 └──────────────────────────────────────────────────────────────┘
@@ -100,7 +112,8 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 |---|---|
 | `app/config/` | Typed settings (`pydantic-settings`) loaded from the environment and `.env`. The only place that reads environment variables. |
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
-| `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities and the tool manager. |
+| `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities, the tool manager and the runtime (`build_runtime()`). |
+| `app/runtime/` | Agent Runtime: runs every request through its lifecycle (context, memory, knowledge, plan, approvals, tasks, response). Only orchestrates; knows the engines through ports. See [Agent Runtime](#agent-runtime). |
 | `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/`, `memory/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine), [Memory Engine](#memory-engine) and [Planner Engine](#planner-engine). |
 | `app/knowledge/` | Knowledge Engine core: loaders, chunker, indexer, retriever, ranking, caches, source ports. Imports no capability, tool or concrete provider. See [Knowledge Engine](#knowledge-engine). |
 | `app/planning/` | Planner Engine core: request understanding, strategies, task graph, dependency resolution, scheduling, estimation, validation. Imports no capability, tool or OS provider; never executes. See [Planner Engine](#planner-engine). |
@@ -110,6 +123,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/providers/mcp/` | MCP client side: `transport.py` (stdio, HTTP, SSE, WebSocket), `config.py` (the `mcpServers` file), `registry.py` (known servers), `client.py` (`connect` / `list_tools` / `execute_tool`). |
 | `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`; the shared `EmbeddingService` (batching, concurrency, normalisation) used by knowledge and memory. |
 | `app/providers/vectorstore/` | `VectorStore` abstraction + Chroma, Qdrant, in-memory; factory by `KNOWLEDGE_VECTOR_STORE`; the on-disk index. |
+| `app/providers/runtimestore/` | `ExecutionStore` abstraction + SQLite and in-process stores: the runtime's execution history. |
 | `app/providers/memorystore/` | `MemoryRepository` abstraction + SQLite (FTS5, WAL) and in-process repositories; the memory database. The only place that imports `sqlite3`. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
@@ -134,7 +148,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
           │                                         │
           │      {"messages": [AIMessage(name=…)]} ◄┘   (appended by add_messages)
           │
-   route_after_agent ──► END   (Sprint 12 adds: ──► tools ──► agent)
+   route_after_agent ──► END   (requests with tools run in the Agent Runtime, Sprint 12)
 ```
 
 - `build_graph(agent)` only wires nodes. It never creates providers or agents; `app/container.py` does.
@@ -234,6 +248,16 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `MEMORY_TOP_K` / `MEMORY_MAX_TOP_K` | `8` / `50` | Default and maximum recall results |
 | `MEMORY_PURGE_INTERVAL` | `600` | Seconds between automatic purges of expired memories |
 | `MEMORY_WEIGHTS` | `{"semantic":0.45,"keyword":0.25,"recency":0.15,"importance":0.15}` | Recall score weights (JSON) |
+| `RUNTIME_DIR` / `RUNTIME_STORE` | `~/.local/share/ai-software-engineer/runtime` / `sqlite` | Execution history (owner-only), outside the project; `memory` = in-process |
+| `RUNTIME_LLM_MODEL` | unset (= `LLM` model) | Model of the tool loop; it must support tool calls (Ollama: `llama3.1:8b`, `mistral`, `qwen2.5`; not `phi3`) |
+| `RUNTIME_MAX_TOOL_CALLS` / `RUNTIME_TASK_TIMEOUT` | `8` / `300` | Per task. The timeout is not lower than `TOOL_TIMEOUT` (checked at startup). With a local 8B model on CPU, one small task takes about 2–3 minutes, so raise the timeout (e.g. `900`) or use a hosted provider |
+| `RUNTIME_RESPONSE_TIMEOUT` | `60` | Seconds for the LLM to write the answer; beyond, a template summary |
+| `RUNTIME_MAX_PARALLEL` | `1` | Tasks run at once when their dependencies allow it |
+| `RUNTIME_TOOL_OUTPUT_CHARS` | `4000` | Tool output given back to the model (and kept in the history) |
+| `RUNTIME_MAX_REQUEST_CHARS` / `RUNTIME_MEMORY_CHARS` / `RUNTIME_KNOWLEDGE_CHARS` | `4000` / `2000` / `3000` | Request size; memory and knowledge context given to tasks |
+| `RUNTIME_REQUESTS_PER_MINUTE` / `RUNTIME_TOOL_CALLS_PER_MINUTE` | `30` / `120` | Rate limits per session / per execution; `0` = unlimited |
+| `RUNTIME_DENIED_TOOLS` | `[]` | Tools the runtime never calls, e.g. `["git_push"]` |
+| `RUNTIME_RECORD_CONVERSATION` | `true` | Record requests and answers in the session's conversation memory |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
 
 ---
@@ -1211,6 +1235,121 @@ Run the demo (Ollama with `nomic-embed-text`; the summary uses the configured LL
 
 ---
 
+## Agent Runtime
+
+The execution engine of the platform: every request goes through it, from "the developer asked" to "here is the answer". It **only orchestrates**: planning, memory, knowledge and task execution belong to other components, which it reaches through ports. It is the base the Supervisor and the specialist agents will plug into.
+
+It was built with the Spec Kit workflow, and the specification, diagrams and constitution amendment 1.3.0 were approved before any code was written. Everything is in [specs/006-agent-runtime/](specs/006-agent-runtime/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 8 diagrams: runtime architecture, lifecycle, sequence, state machine, event flow, component, dependency, context flow;
+- the Graphify validation before and after implementation ([validation report](specs/006-agent-runtime/graphify/validation.md)).
+
+```python
+runtime = await build_runtime(settings)  # composition root
+result = await runtime.submit("add a /health endpoint", session="s1")
+# result.state == "waiting", result.pending_approvals == [ApprovalRequest(task_id="T03", action="…")]
+result = await runtime.resume(result.execution_id, approvals={"T03": True})
+# result.state == "completed", result.response == "…"
+```
+
+### Runtime architecture
+
+```
+front-end (scripts/run_request.py today; the Supervisor later)
+   │ submit · resume · cancel · get · history
+   ▼
+AgentRuntime ── SessionManager (one running execution per session, cancellation)
+   │          ── Lifecycle (state machine) ──► EventBus ──► journal, MemoryRecorder, CLI, …
+   │          ── Hooks (enrich or veto)    ── Scheduler (ready tasks, waves)
+   │          ── ExecutionHistory ──► providers/runtimestore (SQLite runtime.db)
+   ▼
+Dispatcher ── MiddlewareChain: tracing ─ logging ─ metrics ─ rate limit ─ authorization
+   ├─ plan  ──► PlanSource         ◄── PlannerPlanSource          (capabilities/planning/runtime.py)
+   ├─ task  ──► TaskHandler(name)  ◄── ToolLoopHandler (LLM ⇄ tools), later Supervisor / agents
+   └─ tool  ──► ToolManager        ──► capability tools + MCP tools
+ContextSource ◄── MemoryContextSource, KnowledgeContextSource  (capabilities/{memory,knowledge}/runtime.py)
+ProjectIdentifier ◄── WorkspaceProjectIdentifier (the project id shared with memory and knowledge)
+ResponseWriter ◄── LLMResponseWriter ─► TemplateResponseWriter (fallback)
+```
+
+- **Independent by construction**: `app/runtime/` imports no capability, engine (planning, knowledge, memory), agent or graph; only the tool system, the LLM provider and the execution-store contract. Adapters live in the capabilities they adapt; `build_runtime()` wires them. This is enforced by architecture tests and Graphify rules. Replacing the planner, adding a context source or plugging the Supervisor in is one class and one registration.
+- **History**: every execution is saved with its events in `~/.local/share/ai-software-engineer/runtime/runtime.db` (folder `0700`, file `0600`; constitution 1.3.0), when it waits and when it ends. A waiting execution can be resumed after a restart (`--resume <id>`). If the history cannot be written, the execution still runs, with a warning.
+
+### Lifecycle
+
+```
+submit ─► CREATED: context, trace id, project id ─► memory + knowledge (in parallel)
+       ─► PLANNING: plan source ──► questions? ─► WAITING ─► resume(answers) ─► PLANNING
+       ─► EXECUTING: scheduler ─► ready tasks ─► run (tool loop) ─► …
+                     a ready task needs approval and nothing else can run ─► WAITING ─► resume(approvals)
+       ─► response ─► COMPLETED (or FAILED when a task failed)          CANCELLED at any safe point
+```
+
+| State | Meaning | Next |
+|---|---|---|
+| `created` | context built | planning |
+| `planning` | the plan source works | executing, waiting (questions) |
+| `executing` | tasks run in dependency order | waiting (approvals), completed |
+| `waiting` | the developer must answer or approve | planning (answers), executing (approvals) |
+| `completed` / `failed` / `cancelled` | terminal | none |
+
+Any other transition is refused (`InvalidTransition`). Tasks have their own states: `pending → (waiting_approval →) running → completed | failed`, or `rejected` (refused by the developer) and `skipped` (a dependency failed, was refused or skipped).
+
+**Approvals** (constitution IV):
+- a task that changes the project never runs before the developer approves it;
+- approvals are asked when the task becomes ready, after all the work that does not need them;
+- a refused task is `rejected`, and its dependants are `skipped`;
+- a task that does not change the project is only **offered read-only tools**, and the authorization middleware refuses any other tool even if the model asks for it.
+
+Tools declare `read_only`; unmarked tools, MCP tools included, count as modifying. `run_tests` and `run_pytest` count as read-only because they check the project rather than change it. Like every terminal rule, this is not a sandbox: a project's tests can run any code.
+
+### Event system
+
+Every step publishes a typed event on an in-process `EventBus`. Subscribers run in order, and a failing subscriber is logged, never fatal. Every event carries the execution id, the session, the trace id and the time, and is stored in the history.
+
+`RequestStarted` · `StateChanged` · `MemoryLoaded` · `KnowledgeRetrieved` · `PlanCreated` · `ApprovalRequested` · `TaskStarted` · `ToolExecuted` · `TaskCompleted` · `TaskFailed` · `TaskSkipped` · `ExecutionWaiting` · `ExecutionFinished` · `ExecutionFailed` · `ExecutionCancelled`
+
+Three extension mechanisms, for three needs:
+
+| Mechanism | When | Can change the flow? | Built-in uses |
+|---|---|---|---|
+| **Event** | after something happened | no (observe) | history journal, conversation recording in memory, CLI output |
+| **Hook** (`before_planning`, `after_planning`, `before_task`, `after_task`, `before_response`) | at a lifecycle point | yes: return a new context, or raise `Vetoed` | none (extension point) |
+| **Middleware** | around every operation (request, plan, task, tool call) | yes: refuse, throttle | tracing (trace and span ids), logging (tool argument *names* only), metrics (`snapshot()`), rate limiting (per session and per execution), authorization (read-only rule, `RUNTIME_DENIED_TOOLS`, allowed handlers) |
+
+### Execution context
+
+`ExecutionContext` is an **immutable, versioned** snapshot of everything a step may read:
+- execution id, session id, project path and project id, the request, the state, the plan;
+- memory and knowledge pieces, every tool call record, the outputs of finished tasks;
+- answers and approvals, metadata (trace id and hooks' additions), warnings.
+
+A step never modifies it: `context.evolve(...)` returns version n+1. Hooks and handlers therefore cannot corrupt shared state, and the latest version is what the history stores.
+
+### Scheduler
+
+The scheduler recomputes from task states, at every step:
+- the **ready** tasks: pending, with every dependency completed;
+- the **blocked** ones: a dependency failed, was refused or skipped, directly or transitively.
+
+Ready tasks run in waves of up to `RUNTIME_MAX_PARALLEL` (default 1). Because readiness comes from states, not from a precomputed order, resuming after an approval or a restart, and partial failures, stay correct. A failed task never stops independent work; the execution ends `failed` if any task failed.
+
+### Dispatcher
+
+The dispatcher sends each operation through the middleware chain to its handler:
+- plans to the `PlanSource`;
+- tasks to the `TaskHandler` named by the task (`tool_loop` by default);
+- tool calls to the `ToolManager`, the only gateway to the project.
+
+A handler receives a `TaskToolbox` with the tools of its task's capabilities that the policy allows. It records every call and turns refusals into tool errors the model can read.
+
+The default handler, `ToolLoopHandler`, sends the model the task, the memory and knowledge context and the results of the tasks it depends on. It loops model ⇄ tools until the model answers, within `RUNTIME_MAX_TOOL_CALLS` and `RUNTIME_TASK_TIMEOUT`, with tool outputs cut at `RUNTIME_TOOL_OUTPUT_CHARS`. A model that cannot call tools gets a clear error naming `RUNTIME_LLM_MODEL`.
+
+The future Supervisor and specialist agents are other handlers: `dispatcher.register(handler)`, and plans route tasks to them by name.
+
+---
+
 ## MCP strategy
 
 MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
@@ -1228,8 +1367,8 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
-1. **Single agent (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 12, a tool node that calls `ToolManager`.
-2. **Plan, approve, execute (Sprint 13).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
+1. **Single agent with a runtime (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) for chat. Since Sprint 12, the Agent Runtime runs requests end to end: plan, approvals, and a tool loop over `ToolManager` for each task.
+2. **Supervisor (Sprint 13).** A Supervisor task handler plugs into the runtime: it reviews and revises the plan, routes each task to the right agent, and decides on retries. The runtime keeps the approvals, the history and the events.
 3. **Supervisor and specialists (Sprint 14+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
@@ -1251,8 +1390,8 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **9** ✅ | Planner Engine (Spec Kit spec + Graphify-validated design, approved before coding): LLM request understanding with clarifying questions and rule fallback, 6 planning strategies, task graph, dependency resolver, scheduler (stages, critical path), estimator, validator, approvals for every modifying task, deterministic `plan_id`, 5 tools; never executes |
 | **10** ✅ | Knowledge Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.1.0): embedding abstraction (Ollama, OpenAI, Gemini), vector store abstraction (Chroma, Qdrant, memory), loaders, structure-aware chunker, incremental indexer, hybrid retrieval with rank fusion, filters, ranking, cited context, 4 tools |
 | **11** ✅ | Memory Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.2.0): five memory types behind one interface, SQLite + FTS5 storage, semantic recall on the shared embedding service, explained ranking, expiration, supersession, secret redaction, rolling compression with LLM/extractive summaries, agent context, 4 tools |
-| **12** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt, conversation recorded in memory |
-| **13** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
+| **12** ✅ | Agent Runtime (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.3.0): state machine, immutable execution context, memory and knowledge context sources, planner plan source, scheduler, dispatcher, LLM tool loop over `ToolManager`, approvals and questions with resume, read-only enforcement, events, hooks, middleware (logging, metrics, tracing, authorization, rate limiting), SQLite history, cancellation, CLI |
+| **13** | Supervisor: a task handler that reviews and revises plans and routes tasks to agents, with retries |
 | **14** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model, the Knowledge Engine and the Memory Engine |
 | **15** | Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 

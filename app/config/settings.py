@@ -307,6 +307,24 @@ class Settings(BaseSettings):
         "importance": 0.15,
     }
 
+    # Agent runtime: runs requests end to end (plan, approvals, tool loop, response).
+    # Its history lives outside the project.
+    runtime_dir: Path = Path("~/.local/share/ai-software-engineer/runtime")
+    runtime_store: str = "sqlite"  # sqlite | memory (in-process, lost at exit)
+    runtime_llm_model: str | None = None  # model of the tool loop; must support tool calls (e.g. llama3.1:8b)
+    runtime_max_tool_calls: int = Field(default=8, ge=1)  # per task
+    runtime_task_timeout: float = Field(default=300.0, gt=0)  # seconds per task (LLM and tools)
+    runtime_response_timeout: float = Field(default=60.0, gt=0)  # LLM response; beyond, a template summary
+    runtime_max_parallel: int = Field(default=1, ge=1)  # tasks run at once when their dependencies allow it
+    runtime_tool_output_chars: int = Field(default=4000, ge=200)  # tool output given back to the model
+    runtime_max_request_chars: int = Field(default=4000, gt=0)
+    runtime_memory_chars: int = Field(default=2000, ge=200)  # memory context given to planning and tasks
+    runtime_knowledge_chars: int = Field(default=3000, ge=200)
+    runtime_requests_per_minute: int = Field(default=30, ge=0)  # per session; 0 = unlimited
+    runtime_tool_calls_per_minute: int = Field(default=120, ge=0)  # per execution; 0 = unlimited
+    runtime_denied_tools: list[str] = Field(default_factory=list)  # never callable by the runtime
+    runtime_record_conversation: bool = True  # request and response into conversation memory
+
     # MCP
     mcp_config_path: Path = Path("mcp_servers.json")
 
@@ -339,6 +357,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "MEMORY_CONVERSATION_KEEP_RECENT must be lower than MEMORY_CONVERSATION_MAX_MESSAGES"
             )
+        if self.tool_timeout is not None and self.runtime_task_timeout < self.tool_timeout:
+            # A task makes tool calls: it must be able to wait for at least one of them.
+            raise ValueError("RUNTIME_TASK_TIMEOUT must not be lower than TOOL_TIMEOUT")
         if self.knowledge_chunk_overlap >= self.knowledge_chunk_size:
             raise ValueError("KNOWLEDGE_CHUNK_OVERLAP must be lower than KNOWLEDGE_CHUNK_SIZE")
         return self

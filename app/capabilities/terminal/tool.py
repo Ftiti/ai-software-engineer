@@ -49,6 +49,7 @@ class ExecuteCommandTool(TerminalTool[ExecuteCommandRequest]):
 
 class RunTestsTool(TerminalTool[RunTestsRequest]):
     name = "run_tests"
+    read_only = True
     description = "Run the project's test suite (runner detected automatically unless given)." + _RESULT
     input_model = RunTestsRequest
 
@@ -67,6 +68,7 @@ class RunPythonTool(TerminalTool[RunPythonRequest]):
 
 class RunPytestTool(TerminalTool[RunPytestRequest]):
     name = "run_pytest"
+    read_only = True
     description = "Run pytest with arguments (paths, -k expression, -x, -q...)." + _RESULT
     input_model = RunPytestRequest
 

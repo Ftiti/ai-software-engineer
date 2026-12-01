@@ -45,6 +45,9 @@ class ToolSpec(BaseModel):
     description: str
     input_schema: dict[str, Any] = Field(description="JSON Schema of the arguments object.")
     source: ToolSource
+    read_only: bool = Field(
+        default=False, description="Never changes the project. Unknown tools (e.g. MCP) count as modifying."
+    )
 
 
 class ToolRequest(BaseModel):

@@ -32,6 +32,7 @@ class FilesystemTool(CapabilityTool[InputT]):
 
 class ListFilesTool(FilesystemTool[ListDirectoryRequest]):
     name = "list_files"
+    read_only = True
     description = (
         "List files and directories in the project. Use '.' for the project root and "
         "recursive=true to see the whole tree."
@@ -44,6 +45,7 @@ class ListFilesTool(FilesystemTool[ListDirectoryRequest]):
 
 class ReadFileTool(FilesystemTool[ReadFileRequest]):
     name = "read_file"
+    read_only = True
     description = "Read a UTF-8 text file of the project and return its full content."
     input_model = ReadFileRequest
 

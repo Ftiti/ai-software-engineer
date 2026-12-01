@@ -57,6 +57,7 @@ class PlanningTool(AsyncCapabilityTool[InputT]):
 
 class CreatePlanTool(PlanningTool[CreatePlanRequest]):
     name = "create_plan"
+    read_only = True
     description = (
         "Turn a request into an execution plan: goal, ordered tasks with dependencies, required "
         "capabilities, risks, approvals, validation steps, expected result. Plans only, executes nothing. "
@@ -72,6 +73,7 @@ class CreatePlanTool(PlanningTool[CreatePlanRequest]):
 
 class AnalyzeRequestTool(PlanningTool[AnalyzeRequestRequest]):
     name = "analyze_request"
+    read_only = True
     description = (
         "Understand a request without planning it: goal, kind of work, targets, technologies, constraints, "
         "assumptions and the questions to ask the developer."
@@ -84,6 +86,7 @@ class AnalyzeRequestTool(PlanningTool[AnalyzeRequestRequest]):
 
 class EstimateComplexityTool(PlanningTool[CreatePlanRequest]):
     name = "estimate_complexity"
+    read_only = True
     description = (
         "Estimate the work a request represents: complexity (low to very_high), duration range, "
         "confidence, reasons, and per-task estimates."
@@ -98,6 +101,7 @@ class EstimateComplexityTool(PlanningTool[CreatePlanRequest]):
 
 class ValidatePlanTool(PlanningTool[PlanReference]):
     name = "validate_plan"
+    read_only = True
     description = (
         "Check a plan (by plan_id, or a full plan): dependencies exist and form no cycle, order, approvals "
         "of every modifying task, verification of every change, known capabilities."
@@ -110,6 +114,7 @@ class ValidatePlanTool(PlanningTool[PlanReference]):
 
 class ExplainPlanTool(PlanningTool[PlanReference]):
     name = "explain_plan"
+    read_only = True
     description = (
         "Explain a plan in plain words: what will be done, in which order, the risks and the approvals."
     )

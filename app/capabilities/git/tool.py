@@ -41,6 +41,7 @@ class GitTool(AsyncCapabilityTool[InputT]):
 
 class GitStatusTool(GitTool[GitStatusRequest]):
     name = "git_status"
+    read_only = True
     description = (
         "Repository state: current branch, upstream, ahead/behind, and staged, modified, untracked and "
         "conflicted files. Start here before any other git tool."
@@ -53,6 +54,7 @@ class GitStatusTool(GitTool[GitStatusRequest]):
 
 class GitDiffTool(GitTool[GitDiffRequest]):
     name = "git_diff"
+    read_only = True
     description = (
         "Show changes: of the working copy (default), of staged files (staged=true), against a "
         "commit/branch (ref) or between two (ref + target)."
@@ -72,6 +74,7 @@ class GitDiffTool(GitTool[GitDiffRequest]):
 
 class GitLogTool(GitTool[GitLogRequest]):
     name = "git_log"
+    read_only = True
     description = "List recent commits (hash, author, date, subject), most recent first."
     input_model = GitLogRequest
 
@@ -83,6 +86,7 @@ class GitLogTool(GitTool[GitLogRequest]):
 
 class GitShowTool(GitTool[GitShowRequest]):
     name = "git_show"
+    read_only = True
     description = "Show a commit (metadata and changes), or a file's content at that commit (path)."
     input_model = GitShowRequest
 
@@ -153,6 +157,7 @@ class GitRestoreTool(GitTool[GitRestoreRequest]):
 
 class GitRemoteTool(GitTool[GitRemoteRequest]):
     name = "git_remote"
+    read_only = True
     description = "List the remotes and their URLs (credentials masked)."
     input_model = GitRemoteRequest
 

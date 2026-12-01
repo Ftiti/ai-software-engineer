@@ -4,7 +4,7 @@ knowledge engine (:func:`project_identity`), so both keep their data under the s
 from app.capabilities.filesystem import FilesystemService
 from app.capabilities.project import ProjectService
 from app.capabilities.project.exceptions import ProjectError
-from app.capabilities.project.identity import project_identity
+from app.capabilities.project.identity import identify_project
 from app.memory.exceptions import InvalidMemory
 
 
@@ -17,8 +17,7 @@ class ProjectScopes:
     async def project_id(self, path: str = ".") -> str:
         if path not in self._cache:
             try:
-                root = (await self._project.files(path)).root
+                self._cache[path] = await identify_project(self._project, self._files, path)
             except ProjectError as exc:
                 raise InvalidMemory(str(exc)) from exc
-            self._cache[path] = project_identity(self._files, root)
         return self._cache[path]

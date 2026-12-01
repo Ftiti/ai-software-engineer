@@ -11,6 +11,7 @@ class EchoInput(BaseModel):
 
 class EchoTool(BaseTool[EchoInput]):
     name = "echo"
+    read_only = True
     description = "Return the given text unchanged. Used to test the tool pipeline."
     input_model = EchoInput
 

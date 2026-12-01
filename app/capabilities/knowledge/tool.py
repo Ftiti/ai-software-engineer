@@ -65,6 +65,7 @@ class KnowledgeTool(AsyncCapabilityTool[InputT]):
 
 class IndexProjectTool(KnowledgeTool[IndexRequest]):
     name = "index_project"
+    read_only = True
     description = (
         "Index the project's documentation and source code for search_knowledge and retrieve_context. "
         "Incremental: only changed files are processed. If 'complete' is false, call it again to continue."
@@ -77,6 +78,7 @@ class IndexProjectTool(KnowledgeTool[IndexRequest]):
 
 class SearchKnowledgeTool(KnowledgeTool[SearchRequest]):
     name = "search_knowledge"
+    read_only = True
     description = (
         "Search the indexed project (docs and code) for relevant passages, ranked, with path, lines and "
         "score. Filter by kinds (readme, architecture, api, source, test...), languages, units or folder."
@@ -91,6 +93,7 @@ class SearchKnowledgeTool(KnowledgeTool[SearchRequest]):
 
 class RetrieveContextTool(KnowledgeTool[ContextRequest]):
     name = "retrieve_context"
+    read_only = True
     description = (
         "Get a ready-to-use context block about a topic: the most relevant passages with citations "
         "([n] path:lines), within max_chars. Use it before planning or changing code."
@@ -105,6 +108,7 @@ class RetrieveContextTool(KnowledgeTool[ContextRequest]):
 
 class RebuildIndexTool(KnowledgeTool[IndexRequest]):
     name = "rebuild_index"
+    read_only = True
     description = (
         "Erase the project's index and index everything again (e.g. after changing the embedding model)."
     )

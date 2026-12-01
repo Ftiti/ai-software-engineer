@@ -36,6 +36,7 @@ class CodeIntelligenceTool(CapabilityTool[InputT]):
 
 class AnalyzeCodeTool(CodeIntelligenceTool[AnalyzeProjectRequest]):
     name = "analyze_code"
+    read_only = True
     description = (
         "Overview of the project's source code: languages, number of classes/functions, and every "
         "module with its path. For frameworks, architecture and dependencies use analyze_project."
@@ -48,6 +49,7 @@ class AnalyzeCodeTool(CodeIntelligenceTool[AnalyzeProjectRequest]):
 
 class AnalyzeFileTool(CodeIntelligenceTool[AnalyzeFileRequest]):
     name = "analyze_file"
+    read_only = True
     description = (
         "Structure of one source file: imports, classes, functions, methods and variables with "
         "their signatures, docstrings and line numbers."
@@ -60,6 +62,7 @@ class AnalyzeFileTool(CodeIntelligenceTool[AnalyzeFileRequest]):
 
 class FindSymbolTool(CodeIntelligenceTool[FindSymbolRequest]):
     name = "find_symbol"
+    read_only = True
     description = (
         "Find definitions (modules, classes, functions, methods, variables) by name. Exact matches "
         "come first; a dotted query such as 'ToolManager.execute' matches qualified names."
@@ -72,6 +75,7 @@ class FindSymbolTool(CodeIntelligenceTool[FindSymbolRequest]):
 
 class FindClassTool(CodeIntelligenceTool[FindNamedRequest]):
     name = "find_class"
+    read_only = True
     description = "Find class definitions by name, with their base classes and location."
     input_model = FindNamedRequest
 
@@ -81,6 +85,7 @@ class FindClassTool(CodeIntelligenceTool[FindNamedRequest]):
 
 class FindFunctionTool(CodeIntelligenceTool[FindNamedRequest]):
     name = "find_function"
+    read_only = True
     description = "Find function and method definitions by name, with their signature and location."
     input_model = FindNamedRequest
 
@@ -90,6 +95,7 @@ class FindFunctionTool(CodeIntelligenceTool[FindNamedRequest]):
 
 class SearchImportTool(CodeIntelligenceTool[SearchImportRequest]):
     name = "search_import"
+    read_only = True
     description = "Find where a module (or one of its submodules) or an imported name is imported."
     input_model = SearchImportRequest
 
@@ -99,6 +105,7 @@ class SearchImportTool(CodeIntelligenceTool[SearchImportRequest]):
 
 class FindDefinitionTool(CodeIntelligenceTool[NavigationRequest]):
     name = "find_definition"
+    read_only = True
     description = (
         "Go to the definition of a name. Give 'path' (the file where the name is used) to resolve it "
         "through that file's imports, as an IDE would."
@@ -111,6 +118,7 @@ class FindDefinitionTool(CodeIntelligenceTool[NavigationRequest]):
 
 class FindReferencesTool(CodeIntelligenceTool[FindReferencesRequest]):
     name = "find_references"
+    read_only = True
     description = (
         "Find where a symbol is used. confirmed=true uses were resolved to this symbol; "
         "confirmed=false uses have the same name but a target unknown statically (e.g. self.method)."
@@ -123,6 +131,7 @@ class FindReferencesTool(CodeIntelligenceTool[FindReferencesRequest]):
 
 class ClassHierarchyTool(CodeIntelligenceTool[NavigationRequest]):
     name = "class_hierarchy"
+    read_only = True
     description = "Parent classes and direct child classes of a class."
     input_model = NavigationRequest
 
@@ -132,6 +141,7 @@ class ClassHierarchyTool(CodeIntelligenceTool[NavigationRequest]):
 
 class ModuleDependenciesTool(CodeIntelligenceTool[ModuleDependenciesRequest]):
     name = "module_dependencies"
+    read_only = True
     description = (
         "What a source file imports (internal or external, with the file defining each import) and "
         "which project files import it. Check this before changing a module."

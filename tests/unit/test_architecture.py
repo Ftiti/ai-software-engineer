@@ -1,4 +1,4 @@
-"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendments 1.1.0, 1.2.0)."""
+"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendments 1.1.0-1.3.0)."""
 
 import ast
 from pathlib import Path
@@ -16,7 +16,7 @@ VENDOR_HOMES: dict[str, tuple[Path, ...]] = {
     **dict.fromkeys(LLM_SDKS, (PROVIDERS / "llm",)),
     **dict.fromkeys(EMBEDDING_CAPABLE_SDKS, (PROVIDERS / "llm", PROVIDERS / "embeddings")),
     **dict.fromkeys(VECTOR_SDKS, (PROVIDERS / "vectorstore",)),
-    **dict.fromkeys(DATABASE_MODULES, (PROVIDERS / "memorystore",)),
+    **dict.fromkeys(DATABASE_MODULES, (PROVIDERS / "memorystore", PROVIDERS / "runtimestore")),
 }
 
 
@@ -263,7 +263,9 @@ def test_the_planning_core_knows_capabilities_only_through_the_planning_capabili
     assert users == [
         "capabilities/planning/capability.py",
         "capabilities/planning/context.py",
+        "capabilities/planning/runtime.py",
         "capabilities/planning/tool.py",
+        "container.py",  # the composition root hands the planner to the runtime adapter
     ]
 
 
@@ -305,8 +307,10 @@ def test_only_the_knowledge_capability_uses_the_engine() -> None:
     )
     assert users == [
         "capabilities/knowledge/capability.py",
+        "capabilities/knowledge/runtime.py",
         "capabilities/knowledge/source.py",
         "capabilities/knowledge/tool.py",
+        "container.py",  # the composition root hands the engine to the runtime adapter
     ]
 
 
@@ -350,6 +354,60 @@ def test_only_the_memory_capability_uses_the_engine() -> None:
     )
     assert users == [
         "capabilities/memory/capability.py",
+        "capabilities/memory/runtime.py",
         "capabilities/memory/scope.py",
         "capabilities/memory/tool.py",
+        "container.py",  # the composition root hands the engine to the runtime adapters
+    ]
+
+
+RUNTIME = APP / "runtime"
+RUNTIME_SOURCES = sorted(RUNTIME.rglob("*.py"))
+
+
+@pytest.mark.parametrize("path", RUNTIME_SOURCES, ids=lambda p: str(p.relative_to(RUNTIME)))
+def test_runtime_core_only_orchestrates(path: Path) -> None:
+    """No capability, engine, agent or graph: they are reached through ports. Providers only through
+    the LLM and execution-store packages; the tool system is the only gateway to the project."""
+    forbidden = (
+        "app.capabilities",
+        "app.planning",
+        "app.knowledge",
+        "app.memory",
+        "app.agents",
+        "app.orchestration",
+        "app.container",
+    )
+    allowed_providers = ("app.providers.llm", "app.providers.runtimestore")
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m in ("pathlib", "sqlite3")
+        or (m.startswith("app.providers") and m not in allowed_providers)
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+@pytest.mark.parametrize(
+    "name", ["state.py", "context.py", "events.py", "scheduler.py", "hooks.py", "schemas.py"]
+)
+def test_runtime_model_is_pure(name: str) -> None:
+    """State machine, context, events, scheduling and hooks: no provider, no tool system."""
+    used = {m for m in imported_modules(RUNTIME / name) if m.startswith(("app.providers", "app.tools"))}
+    assert not used, f"runtime/{name} imports {used}"
+
+
+def test_only_adapters_and_the_composition_root_use_the_runtime() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if RUNTIME not in p.parents and any(m.startswith("app.runtime") for m in imported_modules(p))
+    )
+    assert users == [
+        "capabilities/knowledge/runtime.py",
+        "capabilities/memory/runtime.py",
+        "capabilities/planning/runtime.py",
+        "capabilities/project/runtime.py",
+        "container.py",
     ]

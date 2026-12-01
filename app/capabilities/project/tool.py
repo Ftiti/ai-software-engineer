@@ -26,6 +26,7 @@ class ProjectTool(AsyncCapabilityTool[InputT]):
 
 class AnalyzeProjectTool(ProjectTool[ProjectRequest]):
     name = "analyze_project"
+    read_only = True
     description = (
         "Understand a whole project in one call: type, languages, frameworks, architecture, units "
         "(sub-projects), modules, dependencies, entry points, configuration, CI/Docker, tests, build "
@@ -40,6 +41,7 @@ class AnalyzeProjectTool(ProjectTool[ProjectRequest]):
 
 class DetectLanguageTool(ProjectTool[ProjectRequest]):
     name = "detect_language"
+    read_only = True
     description = "Programming languages of the project (files, size share, primary language), per unit."
     input_model = ProjectRequest
 
@@ -49,6 +51,7 @@ class DetectLanguageTool(ProjectTool[ProjectRequest]):
 
 class DetectFrameworkTool(ProjectTool[ProjectRequest]):
     name = "detect_framework"
+    read_only = True
     description = (
         "Frameworks used by the project (e.g. Laravel, Symfony, Django, FastAPI, Flask, React, Next.js, "
         "Vue, Angular, Express, NestJS) with version constraint, unit, confidence and evidence."
@@ -61,6 +64,7 @@ class DetectFrameworkTool(ProjectTool[ProjectRequest]):
 
 class DetectArchitectureTool(ProjectTool[ProjectRequest]):
     name = "detect_architecture"
+    read_only = True
     description = (
         "Architecture of the project: type (backend, frontend, full-stack, library, CLI, monorepo, "
         "microservices), styles (MVC, layered, clean, hexagonal, modular...), layers, services, units "
@@ -74,6 +78,7 @@ class DetectArchitectureTool(ProjectTool[ProjectRequest]):
 
 class DetectDependenciesTool(ProjectTool[DependencyRequest]):
     name = "detect_dependencies"
+    read_only = True
     description = (
         "Declared dependencies (name, version constraint, runtime/development, ecosystem, manifest), "
         "package managers, and dependencies between the project's own units."
@@ -88,6 +93,7 @@ class DetectDependenciesTool(ProjectTool[DependencyRequest]):
 
 class DetectEntrypointsTool(ProjectTool[ProjectRequest]):
     name = "detect_entrypoints"
+    read_only = True
     description = (
         "Entry points (web application, CLI, front-end bootstrap, scripts, containers) and the commands "
         "to install, build, test, run and lint the project."
@@ -100,6 +106,7 @@ class DetectEntrypointsTool(ProjectTool[ProjectRequest]):
 
 class SummarizeProjectTool(ProjectTool[ProjectRequest]):
     name = "summarize_project"
+    read_only = True
     description = "A short description of the project (at most 400 words) and its key facts."
     input_model = ProjectRequest
 

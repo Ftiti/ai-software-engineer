@@ -21,7 +21,7 @@ Example::
 
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel
 
@@ -37,6 +37,9 @@ class BaseTool(ABC, Generic[InputT]):
     name: str
     description: str
     input_model: type[InputT]
+    # True when the tool never changes the project (files, repository, dependencies, environment).
+    # False by default: an unmarked tool is treated as modifying, the least dangerous assumption.
+    read_only: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -51,7 +54,11 @@ class BaseTool(ABC, Generic[InputT]):
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
-            name=self.name, description=self.description, input_schema=self.input_schema, source="local"
+            name=self.name,
+            description=self.description,
+            input_schema=self.input_schema,
+            source="local",
+            read_only=self.read_only,
         )
 
     @abstractmethod

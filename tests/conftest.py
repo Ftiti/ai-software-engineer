@@ -28,6 +28,7 @@ _CONFIG_PREFIXES = (
     "PLANNING_",
     "KNOWLEDGE_",
     "MEMORY_",
+    "RUNTIME_",
 )
 
 

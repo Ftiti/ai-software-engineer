@@ -80,6 +80,7 @@ class MemoryTool(AsyncCapabilityTool[InputT]):
 
 class RememberTool(MemoryTool[RememberRequest]):
     name = "remember"
+    read_only = True
     description = (
         "Store a memory: a project decision or fact, a developer preference, a session note. Secrets are "
         "redacted. Give a 'subject' to a decision so a later one on the same subject replaces it."
@@ -101,6 +102,7 @@ class RememberTool(MemoryTool[RememberRequest]):
 
 class RecallTool(MemoryTool[RecallRequest]):
     name = "recall"
+    read_only = True
     description = (
         "Recall memories relevant to a question (past decisions, preferences, conversation), ranked by "
         "meaning, matching words, recency and importance, with the reasons."
@@ -132,6 +134,7 @@ class ForgetTool(MemoryTool[ForgetRequest]):
 
 class SummarizeMemoryTool(MemoryTool[SummarizeRequest]):
     name = "summarize_memory"
+    read_only = True
     description = "Summarize a memory scope: the conversation of a session (default), the project, long-term."
     input_model = SummarizeRequest
 
