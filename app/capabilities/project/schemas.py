@@ -305,6 +305,20 @@ class VersionControlInfo(_Model):
     detached: bool = False
 
 
+class ProjectFile(_Model):
+    path: str
+    size: int
+
+
+class ProjectFiles(_Model):
+    """Every scanned file of a project, for capabilities that read the whole project."""
+
+    root: str
+    files: list[ProjectFile]
+    units: list[str]
+    truncated: bool
+
+
 class ScanStats(_Model):
     files: int
     directories: int

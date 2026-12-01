@@ -40,8 +40,8 @@ VERIFICATION_KINDS = frozenset({TaskKind.TEST, TaskKind.VERIFY, TaskKind.REVIEW}
 
 # Capabilities a kind of task needs by default, by name (the planner never imports a capability).
 DEFAULT_CAPABILITIES: dict[TaskKind, tuple[str, ...]] = {
-    TaskKind.ANALYZE: ("project", "filesystem"),
-    TaskKind.INSPECT: ("code_intelligence", "filesystem"),
+    TaskKind.ANALYZE: ("project", "knowledge", "filesystem"),
+    TaskKind.INSPECT: ("code_intelligence", "knowledge", "filesystem"),
     TaskKind.DESIGN: (),
     TaskKind.IMPLEMENT: ("filesystem", "code_intelligence"),
     TaskKind.FIX: ("filesystem", "code_intelligence"),

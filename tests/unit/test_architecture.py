@@ -1,4 +1,4 @@
-"""Dependency rules: only ``app/providers/llm/`` may import an LLM vendor SDK."""
+"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendment 1.1.0)."""
 
 import ast
 from pathlib import Path
@@ -6,17 +6,16 @@ from pathlib import Path
 import pytest
 
 APP = Path(__file__).resolve().parents[2] / "app"
-VENDOR_PACKAGES = (
-    "langchain_ollama",
-    "langchain_openai",
-    "langchain_google_genai",
-    "langchain_groq",
-    "ollama",
-    "openai",
-    "groq",
-    "google",
-)
-ALLOWED = APP / "providers" / "llm"
+PROVIDERS = APP / "providers"
+LLM_SDKS = ("langchain_groq", "ollama", "openai", "groq", "google")
+EMBEDDING_CAPABLE_SDKS = ("langchain_ollama", "langchain_openai", "langchain_google_genai")
+VECTOR_SDKS = ("chromadb", "qdrant_client")
+# vendor package -> provider folders allowed to import it
+VENDOR_HOMES: dict[str, tuple[Path, ...]] = {
+    **dict.fromkeys(LLM_SDKS, (PROVIDERS / "llm",)),
+    **dict.fromkeys(EMBEDDING_CAPABLE_SDKS, (PROVIDERS / "llm", PROVIDERS / "embeddings")),
+    **dict.fromkeys(VECTOR_SDKS, (PROVIDERS / "vectorstore",)),
+}
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -30,13 +29,18 @@ def imported_modules(path: Path) -> set[str]:
     return names
 
 
-SOURCES = sorted(p for p in APP.rglob("*.py") if ALLOWED not in p.parents)
+SOURCES = sorted(APP.rglob("*.py"))
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda p: str(p.relative_to(APP)))
-def test_no_vendor_sdk_outside_llm_providers(path: Path) -> None:
-    vendors = {m for m in imported_modules(path) if m.split(".")[0] in VENDOR_PACKAGES}
-    assert not vendors, f"{path.relative_to(APP)} imports {vendors}; go through app.providers.llm"
+def test_vendor_sdks_only_in_their_provider_package(path: Path) -> None:
+    misplaced = {
+        m
+        for m in imported_modules(path)
+        if (homes := VENDOR_HOMES.get(m.split(".")[0])) is not None
+        and not any(h in path.parents for h in homes)
+    }
+    assert not misplaced, f"{path.relative_to(APP)} imports {misplaced}; go through app.providers"
 
 
 OS_MODULES = ("os", "shutil", "tempfile", "io", "glob")
@@ -258,4 +262,47 @@ def test_the_planning_core_knows_capabilities_only_through_the_planning_capabili
         "capabilities/planning/capability.py",
         "capabilities/planning/context.py",
         "capabilities/planning/tool.py",
+    ]
+
+
+KNOWLEDGE = APP / "knowledge"
+KNOWLEDGE_SOURCES = sorted(KNOWLEDGE.rglob("*.py"))
+
+
+@pytest.mark.parametrize("path", KNOWLEDGE_SOURCES, ids=lambda p: str(p.relative_to(KNOWLEDGE)))
+def test_knowledge_core_depends_on_abstractions_only(path: Path) -> None:
+    """No capability, tool, graph, agent or planner; providers only through their public packages
+    (never a concrete store or embedding module); no file access (pathlib)."""
+    forbidden = ("app.capabilities", "app.tools", "app.orchestration", "app.agents", "app.planning")
+    allowed_providers = ("app.providers.embeddings", "app.providers.vectorstore")
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m == "pathlib"
+        or (m.startswith("app.providers") and m not in allowed_providers)
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [KNOWLEDGE / "chunker.py", *sorted((KNOWLEDGE / "loaders").glob("*.py"))],
+    ids=lambda p: str(p.relative_to(KNOWLEDGE)),
+)
+def test_chunking_and_loading_are_pure(path: Path) -> None:
+    """Loaders and the chunker transform text they are given: no provider, no I/O."""
+    assert not {m for m in imported_modules(path) if m.startswith("app.providers")}
+
+
+def test_only_the_knowledge_capability_uses_the_engine() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if KNOWLEDGE not in p.parents and any(m.startswith("app.knowledge") for m in imported_modules(p))
+    )
+    assert users == [
+        "capabilities/knowledge/capability.py",
+        "capabilities/knowledge/source.py",
+        "capabilities/knowledge/tool.py",
     ]

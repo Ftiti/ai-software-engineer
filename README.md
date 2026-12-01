@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 9.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries six capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, and a Planner Engine that turns a request into a validated execution plan (without executing anything). Tools are not yet connected to the agent graph; no memory or multi-agent yet.
+> **Status: Sprint 10.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries seven capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), and a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings). Tools are not yet connected to the agent graph; no memory or multi-agent yet.
 
 ---
 
@@ -85,6 +85,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 │   terminal                    │                              │
 │   git                         │                              │
 │   project (understanding)     │                              │
+│   knowledge ─► app/knowledge/ │                              │
 │   planning ─► app/planning/   │                              │
 ├───────────────────────────────┴──────────────────────────────┤
 │  providers/   llm/  mcp/  filesystem/  terminal/  git/       │
@@ -99,19 +100,20 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/config/` | Typed settings (`pydantic-settings`) loaded from the environment and `.env`. The only place that reads environment variables. |
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
 | `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities and the tool manager. |
-| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine) and [Planner Engine](#planner-engine). |
+| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine) and [Planner Engine](#planner-engine). |
+| `app/knowledge/` | Knowledge Engine core: loaders, chunker, embedding service, indexer, retriever, ranking, caches, source ports. Imports no capability, tool or concrete provider. See [Knowledge Engine](#knowledge-engine). |
 | `app/planning/` | Planner Engine core: request understanding, strategies, task graph, dependency resolution, scheduling, estimation, validation. Imports no capability, tool or OS provider; never executes. See [Planner Engine](#planner-engine). |
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
 | `app/providers/terminal/` | The only code that starts operating-system processes. |
 | `app/providers/git/` | Talks to the git executable, through the terminal provider. |
 | `app/providers/mcp/` | MCP client side: `transport.py` (stdio, HTTP, SSE, WebSocket), `config.py` (the `mcpServers` file), `registry.py` (known servers), `client.py` (`connect` / `list_tools` / `execute_tool`). |
-| `app/providers/embeddings/`, `vectorstore/` | Embedding and vector store backends for RAG (planned). |
+| `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`. |
+| `app/providers/vectorstore/` | `VectorStore` abstraction + Chroma, Qdrant, in-memory; factory by `KNOWLEDGE_VECTOR_STORE`; the on-disk index. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
 | `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
 | `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root). Planning lives in `app/planning/`. |
 | `app/memory/` | Short-term memory (LangGraph checkpointer) and long-term memory (LangGraph store). |
-| `app/rag/` | Codebase indexing, chunking and retrieval. |
 | `app/prompts/` | Prompt templates, versioned separately from code. |
 | `app/models/` | Shared Pydantic domain models, e.g. plans and task results (planned). |
 | `app/utils/` | Small helpers with no dependencies. |
@@ -130,7 +132,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
           │                                         │
           │      {"messages": [AIMessage(name=…)]} ◄┘   (appended by add_messages)
           │
-   route_after_agent ──► END   (Sprint 10 adds: ──► tools ──► agent)
+   route_after_agent ──► END   (Sprint 11 adds: ──► tools ──► agent)
 ```
 
 - `build_graph(agent)` only wires nodes. It never creates providers or agents; `app/container.py` does.
@@ -204,6 +206,19 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `PLANNING_MAX_REQUEST_CHARS` | `4000` | Longer requests are truncated, with a warning |
 | `PLANNING_MAX_TASKS` | `60` | A plan with more tasks is invalid |
 | `PLANNING_PLAN_STORE_SIZE` | `32` | Plans kept for `explain_plan` / `validate_plan` by `plan_id` |
+| `KNOWLEDGE_ENABLED` | `true` | Register the knowledge tools |
+| `KNOWLEDGE_EMBEDDING_PROVIDER` / `KNOWLEDGE_EMBEDDING_MODEL` | `ollama` / provider default | `ollama` (`nomic-embed-text`), `openai` (`text-embedding-3-small`), `gemini` (`models/text-embedding-004`) |
+| `KNOWLEDGE_EMBEDDING_TIMEOUT` | `40` | Seconds per embedding call; below `TOOL_TIMEOUT` (checked at startup) |
+| `KNOWLEDGE_EMBEDDING_BATCH_SIZE` / `KNOWLEDGE_EMBEDDING_CONCURRENCY` | `8` / `1` | Texts per call; parallel calls. Small for a local CPU model; raise them for OpenAI or Gemini |
+| `KNOWLEDGE_VECTOR_STORE` | `chroma` | `chroma` \| `qdrant` \| `memory` (`uv sync --extra chroma` / `--extra qdrant`) |
+| `KNOWLEDGE_INDEX_DIR` | `~/.cache/ai-software-engineer/knowledge` | Where indexes are stored (owner-only), outside the project |
+| `KNOWLEDGE_QDRANT_URL` | unset | A Qdrant server; unset = local mode in `KNOWLEDGE_INDEX_DIR` |
+| `KNOWLEDGE_CHUNK_SIZE` / `KNOWLEDGE_CHUNK_OVERLAP` | `1500` / `200` | Characters per chunk / repeated between line windows |
+| `KNOWLEDGE_MAX_FILE_BYTES` | `524288` | Larger files are skipped (listed in the report) |
+| `KNOWLEDGE_INDEX_BUDGET` | `40` | Seconds of work per `index_project` call; a call can run one embedding batch past it, so it stays well below `TOOL_TIMEOUT`. Call again while `complete` is false |
+| `KNOWLEDGE_TOP_K` / `KNOWLEDGE_MAX_TOP_K` | `8` / `50` | Default and maximum results |
+| `KNOWLEDGE_CONTEXT_CHARS` | `6000` | Default size of a `retrieve_context` block |
+| `KNOWLEDGE_MIN_SCORE` | `0.0` | Results below this final score are dropped |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
 
 ---
@@ -498,7 +513,7 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
 - **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
-- **Planner (Sprint 9, done) and supervisor (Sprint 11)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Planner (Sprint 9, done) and supervisor (Sprint 12)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -961,6 +976,132 @@ Run the demo on this repository (uses the configured LLM; on a slow local model 
 
 ---
 
+## Knowledge Engine
+
+The knowledge layer of the platform: it **indexes** a project's documentation and code and **retrieves** ranked, cited passages for every agent (the planner today; the supervisor, architect, coder, tester and reviewer later).
+
+It is more than "RAG":
+- several sources (project files today, Git history and external docs designed for);
+- typed documents;
+- structure-aware chunks;
+- hybrid search;
+- metadata filters;
+- incremental indexing;
+- interchangeable embedding providers and vector databases.
+
+It was built with the Spec Kit workflow, and the specification, diagrams and constitution amendment were approved before any code was written. Everything is in [specs/004-knowledge-engine/](specs/004-knowledge-engine/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 8 diagrams: component, indexing pipeline, retrieval pipeline, embedding flow, vector database, knowledge architecture, class, sequence;
+- the Graphify validation before and after implementation ([validation report](specs/004-knowledge-engine/graphify/validation.md)).
+
+| Tool | What it does |
+|---|---|
+| `index_project` | indexes the project (incremental); `complete=false` means "call again to continue" |
+| `search_knowledge` | ranked passages for a query: path, lines, section, kind, scores, excerpt; `mode` hybrid / semantic / keyword; filters `kinds`, `languages`, `units`, `path_prefix` |
+| `retrieve_context` | a ready-to-use context block with `[n] path:lines` citations, within `max_chars` |
+| `rebuild_index` | drops the project's index and indexes everything again |
+
+The engine **reads only**: secrets stay invisible, and nothing in the project changes. The index lives outside the project, in `~/.cache/ai-software-engineer/knowledge/` (owner-only permissions), because it contains copies of the project's text.
+
+### Indexing pipeline
+
+```
+index_project ─► source snapshot ─► per file: unchanged? ─► load ─► chunk ─► embed new chunks ─► store
+```
+
+1. **Source**: the files come from the **Project Understanding scanner**, reused rather than rewritten:
+   - workspace rules, `.gitignore`, vendored folders skipped, file budget;
+   - languages and units from the Project Model;
+   - reading through the **Filesystem capability**, so `.env` and keys are never read.
+2. **Loaders** (`app/knowledge/loaders/`): Markdown, source code (any language) and plain text/config are implemented. Each document is classified: readme, changelog, architecture, design, api, documentation, source, test, config, text. PDF, HTML and DOCX have their loader interface and are reported as `skipped` ("not supported yet") until a converter is added. Lock files and images are ignored.
+3. **Chunker**, which splits by structure:
+   - Markdown by headings, each chunk labelled with its heading path ("Architecture > Tools");
+   - code by top-level definition, using **Code Intelligence**'s spans (`PaymentGateway`, `create_token`), with overlapping line windows for languages it does not parse;
+   - text by paragraphs, within `KNOWLEDGE_CHUNK_SIZE`.
+
+   Every chunk keeps its line range for citations.
+4. **Incremental**:
+   - a file whose hash did not change is skipped, so an unchanged project costs **0 embeddings**;
+   - in a changed file, only chunks whose text is new are embedded; the others keep their vectors;
+   - deleted files leave the index.
+5. **Time budget**: one call indexes for at most about `KNOWLEDGE_INDEX_BUDGET` seconds.
+   - Chunks are embedded and written batch by batch, so even a single very large file progresses over several calls.
+   - A document stays *pending* until its last chunk is written; only then does it count as indexed.
+   - Each call writes at least one batch, and an embedding failure after some progress ends the call with a warning instead of losing the work.
+   - A large first index on a local CPU model takes several calls, each resuming where the last stopped (the demo script loops until `complete`).
+
+### Retrieval pipeline
+
+```
+query ─► semantic search (embedding) ─┐
+      ─► keyword search (exact terms) ─┴─► reciprocal rank fusion ─► ranking ─► results / context block
+```
+
+- **Semantic** finds passages with the same meaning; **keyword** finds exact identifiers and rare words an embedding blurs (`ToolRegistry`, `SIGTERM`). **Hybrid** (default) fuses both with Reciprocal Rank Fusion, so it needs no calibration between a cosine similarity and a keyword score.
+- **Ranking** (`ranking.py`):
+  - optional weights per document kind;
+  - duplicates (the same text in two files) returned once;
+  - ties go to the stronger exact-word evidence;
+  - a minimum score, then the top `k`.
+
+  Each result shows its semantic and keyword scores.
+- **Filters**: `kinds`, `languages`, `units`, `path_prefix`, translated into each store's own filter language.
+- **Caches**: query embeddings are cached, and results are cached per index version, so they never outlive a change.
+- **Context**: `retrieve_context` assembles the best passages, in rank order, as `[n] path:lines (section)` blocks within the budget, ready to put in a prompt and to cite.
+
+### Embeddings
+
+`app/providers/embeddings/` has one interface, `EmbeddingProvider` (`embed_documents`, `embed_query`), with three implementations chosen by `KNOWLEDGE_EMBEDDING_PROVIDER`:
+
+| Provider | Default model | Notes |
+|---|---|---|
+| `ollama` (default) | `nomic-embed-text` | local and offline: `ollama pull nomic-embed-text` |
+| `openai` | `text-embedding-3-small` | needs `OPENAI_API_KEY` |
+| `gemini` | `models/text-embedding-004` | needs `GOOGLE_API_KEY` |
+
+A new provider is one class plus `register_provider(name, builder)`.
+
+The engine's `EmbeddingService`:
+- batches texts;
+- limits concurrent calls;
+- normalises vectors to unit length;
+- checks that dimensions match;
+- reports `embeddings_computed`.
+
+Every call is bounded by `KNOWLEDGE_EMBEDDING_TIMEOUT`.
+
+Each (project, embedding model) pair has its own collection, `kb_<project>_<model>`, so changing the model never mixes incompatible vectors: the new model simply needs an `index_project`.
+
+### Vector store abstraction
+
+`app/providers/vectorstore/` defines one interface, `VectorStore`. The engine depends on nothing else:
+
+- writing: `ensure`, `upsert`, `set_metadata`, `delete`, `drop`;
+- searching: `search` (cosine), `keyword_search`;
+- incremental bookkeeping: `values`, `ids_where`, `existing`, `count`.
+
+| Store | How it runs | Install |
+|---|---|---|
+| `chroma` (default) | embedded, persisted under `KNOWLEDGE_INDEX_DIR/chroma` | `uv sync --extra chroma` |
+| `qdrant` | local mode under `KNOWLEDGE_INDEX_DIR/qdrant`, or a server with `KNOWLEDGE_QDRANT_URL` | `uv sync --extra qdrant` |
+| `memory` | in-process (numpy), no persistence: tests and quick trials | built in |
+
+Keyword hits are scored by one shared function, so the stores rank identically. The test suite runs the same contract tests, and the same index ─► search ─► re-index ─► rebuild scenario, on Chroma and Qdrant.
+
+The store is created on **first use**, so building the application (or its tests) never opens an index. Per constitution 1.1.0, vector database SDKs are importable only in `providers/vectorstore/` and embedding SDKs only in `providers/embeddings/` (architecture tests).
+
+### Integration with the Planner and future agents
+
+- **Planner**: `knowledge` is one of the capabilities the planner knows by name. Analysis and inspection tasks require it, so the Supervisor will give them to an agent that can search the project's knowledge.
+- **In-process contract**: future agents receive the `KnowledgeEngine` from the composition root and call `await engine.retrieve_context(topic, max_chars=...)` before planning, coding, testing or reviewing. The block's citations let them quote the project instead of guessing.
+- **New sources** (Git history, external documentation) implement the `DocumentSource` port of `app/knowledge/sources.py`. Indexing, retrieval and the tools stay unchanged.
+- **No coupling**: the knowledge core (`app/knowledge/`) imports no capability, tool, graph, agent, planner or concrete provider (Graphify and architecture tests). The thin `app/capabilities/knowledge/` package adapts the project scanner, the filesystem and Code Intelligence, and exposes the tools.
+
+Run the demo on this repository (Ollama with `nomic-embed-text`): `uv run python scripts/test_tools.py knowledge`.
+
+---
+
 ## MCP strategy
 
 MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
@@ -978,9 +1119,9 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
-1. **Single agent (Sprints 1–10).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 10, a tool node that calls `ToolManager`.
-2. **Plan, approve, execute (Sprint 11).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
-3. **Supervisor and specialists (Sprint 12+).** Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+1. **Single agent (Sprints 1–11).** One agent node (`BaseAgent` from `agents/base/`) and, from Sprint 11, a tool node that calls `ToolManager`.
+2. **Plan, approve, execute (Sprint 12).** The Planner Engine (Sprint 9) turns the request into an `ExecutionPlan`. The Supervisor walks it stage by stage, asks the developer's approval before every modifying task, and `router.py` stops when a task fails.
+3. **Supervisor and specialists (Sprint 13+).** Each specialist gets context from the Knowledge Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -999,11 +1140,11 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **7** ✅ | Git capability (Spec Kit spec + Graphify-validated design): git provider over the terminal provider, validator (workspace, secrets, names, read-only, argument guard), repository parsers, service, 12 tools + `git_push` when enabled |
 | **8** ✅ | Project Understanding Engine (Spec Kit spec + Graphify-validated design): scanner, indexer, ecosystem plug-ins, 11 framework plug-ins, declarative rules, detector, resolver, analyzer, fingerprint cache, versioned Project Model, 7 tools; Code Intelligence's tool renamed `analyze_code` |
 | **9** ✅ | Planner Engine (Spec Kit spec + Graphify-validated design, approved before coding): LLM request understanding with clarifying questions and rule fallback, 6 planning strategies, task graph, dependency resolver, scheduler (stages, critical path), estimator, validator, approvals for every modifying task, deterministic `plan_id`, 5 tools; never executes |
-| **10** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
-| **11** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
-| **12** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor |
-| **13** | RAG over the workspace (embeddings, vector store, code-aware chunking) |
-| **14** | Long-term memory, evaluation harness, Docker packaging, observability |
+| **10** ✅ | Knowledge Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.1.0): embedding abstraction (Ollama, OpenAI, Gemini), vector store abstraction (Chroma, Qdrant, memory), loaders, structure-aware chunker, incremental indexer, hybrid retrieval with rank fusion, filters, ranking, cited context, 4 tools |
+| **11** | Agent tool loop: tools bound to the LLM, tool node calling `ToolManager`, capability prompts in the system prompt |
+| **12** | Supervisor: executes plans stage by stage with the developer's approval; router; checkpointing and resumable sessions |
+| **13** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model and the Knowledge Engine |
+| **14** | Long-term memory, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 
 ---
 

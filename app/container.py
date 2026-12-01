@@ -1,7 +1,8 @@
 """Composition root: the one place where the application's objects are created and wired.
 
     Settings -> create_llm_provider -> LLMProvider -> BaseAgent -> build_graph -> graph
-    Settings -> capabilities (filesystem, code intelligence, terminal, git, project, planning) + MCP tools
+    Settings -> capabilities (filesystem, code intelligence, terminal, git, project, knowledge, planning)
+             + MCP tools
              -> ToolRegistry
              -> ToolManager
 
@@ -19,6 +20,7 @@ from app.capabilities.code_intelligence import (
 )
 from app.capabilities.filesystem import build_filesystem_capability, build_filesystem_service
 from app.capabilities.git import GitService, build_git_capability, build_git_service
+from app.capabilities.knowledge import build_knowledge_capability, build_knowledge_engine
 from app.capabilities.planning import build_planner, build_planning_capability
 from app.capabilities.project import build_project_capability, build_project_service
 from app.capabilities.terminal import build_terminal_capability, build_terminal_service
@@ -49,6 +51,7 @@ def build_capabilities(settings: Settings, *, llm: LLMProvider | None = None) ->
     and the same secrets. Terminal commands and git run through one process provider. The project
     understanding engine reuses the filesystem, code intelligence and git services; the planner
     reads its Project Model and understands requests with ``llm`` (default: the configured provider).
+    The knowledge engine reuses the project scanner, the filesystem and code intelligence.
     """
     files = build_filesystem_service(settings)
     processes = LocalTerminalProvider()
@@ -66,6 +69,9 @@ def build_capabilities(settings: Settings, *, llm: LLMProvider | None = None) ->
         capabilities.append(build_git_capability(git, allow_push=settings.git_allow_push))
     project = build_project_service(settings, files, code=code, git=git)
     capabilities.append(build_project_capability(project))
+    if settings.knowledge_enabled:  # the index is opened on first use, never at start-up
+        knowledge = build_knowledge_engine(settings, project=project, files=files, code=code)
+        capabilities.append(build_knowledge_capability(knowledge))
     if settings.planning_use_llm and llm is None:
         llm = create_llm_provider(settings)  # no connection until a request is planned
     names = [c.name for c in capabilities]

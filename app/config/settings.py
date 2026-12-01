@@ -255,6 +255,29 @@ class Settings(BaseSettings):
     planning_max_tasks: int = Field(default=60, gt=0)  # a plan with more tasks is invalid
     planning_plan_store_size: int = Field(default=32, gt=0)  # plans kept for explain_plan / validate_plan
 
+    # Knowledge engine. Reads the project through the workspace rules; the index lives outside it.
+    knowledge_enabled: bool = True
+    knowledge_embedding_provider: str = "ollama"  # ollama | openai | gemini (or a registered provider)
+    knowledge_embedding_model: str | None = None  # None = the provider's default
+    knowledge_embedding_timeout: float = Field(default=40.0, gt=0)  # seconds per call; below TOOL_TIMEOUT
+    # Small batches, one call at a time: a local model on CPU must answer each call within the timeout.
+    # Raise both for hosted providers (OpenAI, Gemini).
+    knowledge_embedding_batch_size: int = Field(default=8, gt=0)
+    knowledge_embedding_concurrency: int = Field(default=1, gt=0)
+    knowledge_vector_store: str = "chroma"  # chroma | qdrant | memory
+    knowledge_index_dir: Path = Path("~/.cache/ai-software-engineer/knowledge")
+    knowledge_qdrant_url: str | None = None  # None = Qdrant local mode in KNOWLEDGE_INDEX_DIR
+    knowledge_chunk_size: int = Field(default=1500, ge=200)  # characters
+    knowledge_chunk_overlap: int = Field(default=200, ge=0)
+    knowledge_max_file_bytes: int = Field(default=524_288, gt=0)
+    # Seconds of work per index_project call. A call may run one embedding batch past it (plus the scan),
+    # so it stays well below TOOL_TIMEOUT.
+    knowledge_index_budget: float = Field(default=40.0, gt=0)
+    knowledge_top_k: int = Field(default=8, gt=0)
+    knowledge_max_top_k: int = Field(default=50, gt=0)
+    knowledge_context_chars: int = Field(default=6000, gt=0)
+    knowledge_min_score: float = Field(default=0.0, ge=0.0)
+
     # MCP
     mcp_config_path: Path = Path("mcp_servers.json")
 
@@ -274,6 +297,15 @@ class Settings(BaseSettings):
         if self.tool_timeout is not None and self.planning_llm_timeout >= self.tool_timeout:
             # Otherwise the tool would be cancelled before the planner can fall back to its rules.
             raise ValueError("PLANNING_LLM_TIMEOUT must be lower than TOOL_TIMEOUT")
+        if (
+            self.tool_timeout is not None
+            and max(self.knowledge_embedding_timeout, self.knowledge_index_budget) >= self.tool_timeout
+        ):
+            raise ValueError(
+                "KNOWLEDGE_EMBEDDING_TIMEOUT and KNOWLEDGE_INDEX_BUDGET must be lower than TOOL_TIMEOUT"
+            )
+        if self.knowledge_chunk_overlap >= self.knowledge_chunk_size:
+            raise ValueError("KNOWLEDGE_CHUNK_OVERLAP must be lower than KNOWLEDGE_CHUNK_SIZE")
         return self
 
 

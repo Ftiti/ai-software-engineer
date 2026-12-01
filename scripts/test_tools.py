@@ -9,6 +9,7 @@ Usage:
     uv run python scripts/test_tools.py            # every demo request
     uv run python scripts/test_tools.py project    # project understanding only, full summary
     uv run python scripts/test_tools.py planning   # planner only (uses the configured LLM)
+    uv run python scripts/test_tools.py knowledge  # index this repository, then search it
 """
 
 import asyncio
@@ -80,6 +81,8 @@ async def main(argv: list[str]) -> int:
     only_planning = argv[1:] == ["planning"]
     if only_planning:
         return await plan_demo()
+    if argv[1:] == ["knowledge"]:
+        return await knowledge_demo()
     requests = PROJECT_REQUESTS if only_project else DEMO_REQUESTS + PROJECT_REQUESTS + PLANNING_REQUESTS
     settings = get_settings()
     manager = await build_tool_manager(settings)
@@ -101,6 +104,56 @@ async def main(argv: list[str]) -> int:
             else f"ERROR {result.error}"
         )
         print(f"  {request.tool_name}({arguments})\n      {status}")
+    return 0
+
+
+KNOWLEDGE_QUESTIONS = [
+    "how are tools registered in the tool manager?",
+    "ToolRegistry",
+    "which commands are blocked in the terminal?",
+    "how does the planner ask the developer for approval?",
+]
+
+
+async def knowledge_demo() -> int:
+    """Indexes this repository (incrementally, call after call), then searches it. Nothing is changed in
+    the project; the index lives in KNOWLEDGE_INDEX_DIR."""
+    manager = await build_tool_manager(get_settings())
+    for attempt in range(1, 60):
+        result = await manager.execute(ToolRequest(tool_name="index_project", arguments={}))
+        if not result.ok:
+            print(f"index_project: ERROR {result.error}")
+            return 1
+        report = result.output
+        print(
+            f"index_project #{attempt}: indexed={report['indexed']} unchanged={report['unchanged']} "
+            f"removed={report['removed']} skipped={len(report['skipped'])} ignored={report['ignored']} "
+            f"embeddings={report['embeddings_computed']} complete={report['complete']} "
+            f"({report['duration_seconds']}s)"
+        )
+        if report["complete"]:
+            break
+    for question in KNOWLEDGE_QUESTIONS:
+        found = await manager.execute(
+            ToolRequest(tool_name="search_knowledge", arguments={"query": question, "k": 3})
+        )
+        print(f"\nsearch_knowledge({question!r})")
+        if not found.ok:
+            print(f"  ERROR {found.error}")
+            continue
+        for item in found.output["results"]:
+            print(
+                f"  {item['rank']}. {item['citation']} [{item['kind']}] {item['section']} "
+                f"score={item['score']}"
+            )
+    context = await manager.execute(
+        ToolRequest(tool_name="retrieve_context", arguments={"query": "secret files", "max_chars": 1200})
+    )
+    if context.ok:
+        print(
+            f"\nretrieve_context('secret files'): {context.output['characters']} chars, "
+            f"{context.output['citations']}"
+        )
     return 0
 
 

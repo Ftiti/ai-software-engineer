@@ -11,7 +11,7 @@ from typing import Protocol
 
 from app.planning.schemas import PlanContext
 
-KNOWN_CAPABILITIES = ("filesystem", "code_intelligence", "terminal", "git", "project")
+KNOWN_CAPABILITIES = ("filesystem", "code_intelligence", "terminal", "git", "project", "knowledge")
 
 
 class ContextProvider(Protocol):

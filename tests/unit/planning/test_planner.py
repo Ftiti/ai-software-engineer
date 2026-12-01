@@ -28,6 +28,7 @@ async def test_feature_plan_structure(make_planner: MakePlanner) -> None:
         "code_intelligence",
         "filesystem",
         "git",
+        "knowledge",
         "project",
         "terminal",
     }

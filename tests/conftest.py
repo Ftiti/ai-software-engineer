@@ -26,6 +26,7 @@ _CONFIG_PREFIXES = (
     "GIT_",
     "PROJECT_",
     "PLANNING_",
+    "KNOWLEDGE_",
 )
 
 

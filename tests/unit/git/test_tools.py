@@ -110,6 +110,7 @@ def test_container_registers_git(workspace: Path) -> None:
         "terminal",
         "git",
         "project",
+        "knowledge",
         "planning",
     ]
     names = {t.name for t in build_local_tools(settings)}

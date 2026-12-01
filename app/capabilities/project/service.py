@@ -11,7 +11,7 @@ coder, tester, reviewer); the other methods are the slices exposed as tools.
 
 import asyncio
 
-from app.capabilities.project.analyzer import ProjectAnalyzer
+from app.capabilities.project.analyzer import ProjectAnalyzer, Snapshot
 from app.capabilities.project.cache import ProjectCache
 from app.capabilities.project.integrations import VersionControl
 from app.capabilities.project.schemas import (
@@ -21,6 +21,8 @@ from app.capabilities.project.schemas import (
     EntryPointReport,
     FrameworkReport,
     LanguageReport,
+    ProjectFile,
+    ProjectFiles,
     ProjectModel,
     SummaryReport,
     UnitLanguages,
@@ -37,7 +39,7 @@ class ProjectService:
 
     async def model(self, path: str = ".", *, refresh: bool = False) -> ProjectModel:
         """The Project Model of the project containing ``path``. Raises ``InvalidProject``."""
-        model = await asyncio.to_thread(self._analyze, path, refresh)
+        model, _ = await asyncio.to_thread(self._analyze, path, refresh)
         vcs = await self._version_control.probe(model.project.root) if self._version_control else None
         return model.model_copy(update={"vcs": vcs})
 
@@ -103,12 +105,23 @@ class ProjectService:
             commands=model.build.commands,
         )
 
-    def _analyze(self, path: str, refresh: bool) -> ProjectModel:
+    async def files(self, path: str = ".") -> ProjectFiles:
+        """The project's files as the engine sees them (workspace rules, ``.gitignore``, vendored
+        folders skipped) and its units: for capabilities that read the whole project (knowledge)."""
+        model, snapshot = await asyncio.to_thread(self._analyze, path, False)
+        return ProjectFiles(
+            root=model.project.root,
+            files=[ProjectFile(path=f.path, size=f.size) for f in snapshot.scan.files],
+            units=[u.path for u in model.units],
+            truncated=snapshot.scan.truncated,
+        )
+
+    def _analyze(self, path: str, refresh: bool) -> tuple[ProjectModel, Snapshot]:
         snapshot = self._analyzer.snapshot(path)
         if not refresh:
             cached = self._cache.get(snapshot.root, snapshot.fingerprint)
             if cached is not None:
-                return cached
+                return cached, snapshot
         model = self._analyzer.analyze(snapshot)
         self._cache.put(snapshot.root, snapshot.fingerprint, model)
-        return model
+        return model, snapshot

@@ -28,6 +28,12 @@ gemini = [
 groq = [
     "langchain-groq>=1.2.1",
 ]
+chroma = [
+    "chromadb>=1.0",
+]
+qdrant = [
+    "qdrant-client>=1.12",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -65,7 +71,7 @@ ai-software-engineer = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "ai-software-engineer[gemini,groq,openai]",
+    "ai-software-engineer[chroma,gemini,groq,openai,qdrant]",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
