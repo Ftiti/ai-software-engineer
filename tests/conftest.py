@@ -19,6 +19,8 @@ _CONFIG_PREFIXES = (
     "GEMINI_",
     "GROQ_",
     "MCP_",
+    "SUPERVISOR_",
+    "AGENT_",
     "TOOL_",
     "FS_",
     "CODE_",

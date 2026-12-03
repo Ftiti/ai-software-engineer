@@ -134,6 +134,13 @@ EVENT_TYPES: dict[str, type[RuntimeEvent]] = {
 }
 
 
+def register_event_type(cls: type[RuntimeEvent]) -> type[RuntimeEvent]:
+    """Let other layers (agents) publish their own event types on the runtime's bus and get them back
+    typed from the history. Usable as a decorator."""
+    EVENT_TYPES[cls.__name__] = cls
+    return cls
+
+
 def event_from(type_name: str, data: dict[str, Any]) -> RuntimeEvent:
     """Rebuild a stored event (unknown types come back as a plain :class:`RuntimeEvent`)."""
     cls = EVENT_TYPES.get(type_name, RuntimeEvent)

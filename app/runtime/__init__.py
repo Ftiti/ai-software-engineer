@@ -27,6 +27,7 @@ from app.runtime.events import (
     TaskSkipped,
     TaskStarted,
     ToolExecuted,
+    register_event_type,
 )
 from app.runtime.exceptions import (
     ExecutionNotFound,
@@ -166,4 +167,5 @@ __all__ = [
     "WorkPlan",
     "WorkTask",
     "WrittenResponse",
+    "register_event_type",
 ]

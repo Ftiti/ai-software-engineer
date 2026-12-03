@@ -47,4 +47,4 @@ def test_events_round_trip_through_storage() -> None:
     event = TaskFailed(execution_id="e", session_id="s", trace_id="t", task_id="T1", reason="boom")
     assert event_from("TaskFailed", event.model_dump(mode="json")) == event
     assert type(event_from("FutureEvent", {"execution_id": "e"})) is RuntimeEvent
-    assert len(EVENT_TYPES) == 15
+    assert len(EVENT_TYPES) >= 15  # the runtime's 15, plus those other layers register

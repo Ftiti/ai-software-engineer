@@ -41,8 +41,10 @@ class ToolLoopHandler:
         timeout: float = 300.0,
         output_chars: int = 4000,
         context_chars: int = 3000,
+        system_prompt: str = TASK_SYSTEM_PROMPT,
     ) -> None:
         self._llm = llm
+        self._system_prompt = system_prompt
         self._model = model
         self._max_tool_calls = max_tool_calls
         self._timeout = timeout
@@ -61,7 +63,7 @@ class ToolLoopHandler:
         except Exception as exc:  # provider configuration (missing key, unknown model)
             return TaskOutcome(ok=False, error=f"The LLM is unavailable: {exc}")
         messages: list[BaseMessage] = [
-            SystemMessage(content=TASK_SYSTEM_PROMPT),
+            SystemMessage(content=self._system_prompt),
             HumanMessage(content=self.prompt(task, context, specs)),
         ]
         try:

@@ -401,11 +401,14 @@ def test_runtime_model_is_pure(name: str) -> None:
     assert not used, f"runtime/{name} imports {used}"
 
 
-def test_only_adapters_and_the_composition_root_use_the_runtime() -> None:
+def test_only_adapters_agents_and_the_composition_root_use_the_runtime() -> None:
+    """The runtime's ports are implemented by the capability adapters and by agents; nothing else uses it."""
     users = sorted(
         str(p.relative_to(APP))
         for p in APP.rglob("*.py")
-        if RUNTIME not in p.parents and any(m.startswith("app.runtime") for m in imported_modules(p))
+        if RUNTIME not in p.parents
+        and (APP / "agents") not in p.parents
+        and any(m.startswith("app.runtime") for m in imported_modules(p))
     )
     assert users == [
         "capabilities/knowledge/runtime.py",
@@ -462,3 +465,63 @@ def test_only_the_composition_root_and_platform_servers_use_the_mcp_layer() -> N
     assert {
         m for p in MCP_SERVERS.rglob("*.py") for m in imported_modules(p) if m.startswith("app.runtime")
     } == set()
+
+
+AGENTS = APP / "agents"
+SUPERVISOR = AGENTS / "supervisor"
+SPECIALIST_PACKAGES = ("architect", "coder", "tester", "reviewer")
+
+
+@pytest.mark.parametrize("path", sorted(SUPERVISOR.rglob("*.py")), ids=lambda p: str(p.relative_to(AGENTS)))
+def test_the_supervisor_orchestrates_and_never_writes(path: Path) -> None:
+    """No specific agent, capability, engine, MCP, tool implementation or OS access: the Supervisor knows
+    agents through the shared contract and the registry only, and calls no tool itself."""
+    forbidden = (
+        *(f"app.agents.{name}" for name in SPECIALIST_PACKAGES),
+        "app.capabilities",
+        "app.mcp",
+        "app.planning",
+        "app.knowledge",
+        "app.memory",
+        "app.tools",
+        "app.container",
+    )
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m.split(".")[0] in ("os", "pathlib", "subprocess", "shutil")
+        or (m.startswith("app.providers") and m != "app.providers.llm")
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(p for name in (*SPECIALIST_PACKAGES, "base") for p in (AGENTS / name).rglob("*.py")),
+    ids=lambda p: str(p.relative_to(AGENTS)),
+)
+def test_agents_do_not_know_the_supervisor_and_act_through_tools(path: Path) -> None:
+    forbidden = ("app.agents.supervisor", "app.capabilities", "app.mcp", "app.container")
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden) or (m.startswith("app.providers") and m != "app.providers.llm")
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+def test_the_runtime_knows_no_agent() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in (APP / "runtime").rglob("*.py")
+        if any(m.startswith("app.agents") for m in imported_modules(p))
+    )
+    assert users == []
+
+
+def test_the_chat_agent_package_stays_free_of_the_runtime() -> None:
+    """``app.agents.base`` is imported by the LangGraph chat graph, which must not depend on the Runtime:
+    the specialist contract is imported from its own module, not re-exported by the package."""
+    assert not {m for m in imported_modules(AGENTS / "base" / "__init__.py") if m.startswith("app.runtime")}
+    assert not {m for m in imported_modules(AGENTS / "base" / "agent.py") if m.startswith("app.runtime")}

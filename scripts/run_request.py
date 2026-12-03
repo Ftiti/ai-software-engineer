@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import sys
 
+from app.agents.supervisor import AgentAssigned, AgentCompleted, AgentFailed, PlanReviewed, TaskRetried
 from app.config import get_settings
 from app.container import build_runtime
 from app.runtime import (
@@ -54,6 +55,19 @@ async def show(event: RuntimeEvent) -> None:
             print(f"      {event.tool} ({event.duration_ms} ms) {status}")
         case TaskFailed() | TaskSkipped():
             print(f"  ✗ {event.task_id}: {event.reason[:200]}")
+        case PlanReviewed():
+            print("  · supervisor: " + ", ".join(f"{t}→{a}" for t, a in event.assignments.items()))
+            for warning in event.warnings:
+                print(f"    ! {warning}")
+        case AgentAssigned():
+            print(f"    {event.task_id} → {event.agent} (attempt {event.attempt}, {event.selector})")
+        case AgentCompleted():
+            print(f"    {event.agent} done in {event.duration_ms / 1000:.1f}s, {event.tool_calls} tool calls")
+        case AgentFailed():
+            kind = "temporary" if event.transient else "permanent"
+            print(f"    {event.agent} failed ({kind}): {event.error[:160]}")
+        case TaskRetried():
+            print(f"    retry {event.task_id}: {event.previous_agent} → {event.agent}")
         case ApprovalRequested():
             print(f"  ? {event.task_id} needs approval: {event.action}")
         case _:

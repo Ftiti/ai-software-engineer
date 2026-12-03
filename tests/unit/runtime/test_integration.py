@@ -45,6 +45,7 @@ def settings(tmp_path: Path) -> Settings:
         knowledge_index_dir=tmp_path / "index",
         runtime_dir=tmp_path / "runtime",
         mcp_config_path=tmp_path / "no-mcp.json",
+        supervisor_enabled=False,  # the runtime alone (the supervisor has its own end-to-end test)
     )
 
 

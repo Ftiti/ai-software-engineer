@@ -325,6 +325,17 @@ class Settings(BaseSettings):
     runtime_denied_tools: list[str] = Field(default_factory=list)  # never callable by the runtime
     runtime_record_conversation: bool = True  # request and response into conversation memory
 
+    # Supervisor: chooses an agent per task, delegates, retries temporary failures, reports.
+    supervisor_enabled: bool = True
+    supervisor_max_attempts: int = Field(default=2, ge=1)  # never applied to tasks that change the project
+    supervisor_llm_selection: bool = True  # the LLM decides only when the rules give a tie or nobody
+    supervisor_llm_timeout: float = Field(default=20.0, gt=0)
+    supervisor_task_timeout: float | None = Field(default=None, gt=0)  # unset: RUNTIME_TASK_TIMEOUT
+    supervisor_report_llm: bool = True  # an LLM narrative above the factual table
+    # Specialized agents (app/agents/<name>): model per agent, tasks at once per agent.
+    agent_models: dict[str, str] = Field(default_factory=dict)  # e.g. {"coder": "llama3.1:8b"}
+    agent_max_concurrency: int = Field(default=1, ge=1)
+
     # MCP: external servers discovered from the project file and a personal folder (one file per server).
     mcp_enabled: bool = True
     mcp_config_path: Path = Path("mcp_servers.json")

@@ -18,6 +18,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agents.base import BaseAgent
+from app.agents.base.discovery import discover_agents
+from app.agents.base.specialist import AgentProfile, SpecialistAgent, ToolLoopSpecialist
+from app.agents.supervisor import (
+    AgentRegistry,
+    CompositeSelector,
+    Coordinator,
+    ExecutionMonitor,
+    FallbackSelection,
+    LLMSelector,
+    RuleSelector,
+    SelectionStrategy,
+    SupervisorAgent,
+    SupervisorReporter,
+)
+from app.agents.supervisor import RetryPolicy as DelegationRetryPolicy
 from app.capabilities import Capability
 from app.capabilities.code_intelligence import (
     build_code_intelligence_capability,
@@ -67,14 +82,18 @@ from app.runtime import (
     AuthorizationPolicy,
     ContextSource,
     Dispatcher,
+    EventBus,
     ExecutionHistory,
     FallbackResponseWriter,
+    HookPoint,
     LLMResponseWriter,
     LoggingMiddleware,
     MetricsMiddleware,
     MiddlewareChain,
     RateLimitMiddleware,
+    ResponseWriter,
     Scheduler,
+    TaskHandler,
     TemplateResponseWriter,
     ToolLoopHandler,
     TracingMiddleware,
@@ -269,19 +288,28 @@ async def build_runtime(
         return merged
 
     policy = AuthorizationPolicy(denied_tools=frozenset(settings.runtime_denied_tools))
+    bus = EventBus()
+    handlers: list[TaskHandler] = [
+        ToolLoopHandler(
+            llm,
+            model=settings.runtime_llm_model,
+            max_tool_calls=settings.runtime_max_tool_calls,
+            timeout=settings.runtime_task_timeout,
+            output_chars=settings.runtime_tool_output_chars,
+            context_chars=settings.runtime_knowledge_chars,
+        )
+    ]
+    writer: ResponseWriter = FallbackResponseWriter(
+        LLMResponseWriter(llm, timeout=settings.runtime_response_timeout), TemplateResponseWriter()
+    )
+    supervisor = await build_supervisor(settings, llm, bus) if settings.supervisor_enabled else None
+    if supervisor is not None:
+        handlers.append(supervisor)
+        writer = supervisor.reporter
     dispatcher = Dispatcher(
         PlannerPlanSource(built.planner),
         tools,
-        handlers=[
-            ToolLoopHandler(
-                llm,
-                model=settings.runtime_llm_model,
-                max_tool_calls=settings.runtime_max_tool_calls,
-                timeout=settings.runtime_task_timeout,
-                output_chars=settings.runtime_tool_output_chars,
-                context_chars=settings.runtime_knowledge_chars,
-            )
-        ],
+        handlers=handlers,
         middleware=MiddlewareChain(
             [
                 TracingMiddleware(),
@@ -304,21 +332,82 @@ async def build_runtime(
     runtime = AgentRuntime(
         dispatcher,
         sources=sources,
-        response_writer=FallbackResponseWriter(
-            LLMResponseWriter(llm, timeout=settings.runtime_response_timeout), TemplateResponseWriter()
-        ),
+        response_writer=writer,
         history=ExecutionHistory(lazy_execution_store(settings)),
+        bus=bus,
         scheduler=Scheduler(settings.runtime_max_parallel),
         project=WorkspaceProjectIdentifier(built.project, built.files),
         max_request_chars=settings.runtime_max_request_chars,
         output_chars=settings.runtime_tool_output_chars,
     )
     runtime.on_close(tools.close)
+    if supervisor is not None:
+        runtime.hooks.register(HookPoint.AFTER_PLANNING, supervisor.review_plan)
     if built.memory is not None and settings.runtime_record_conversation:
         recorder = MemoryRecorder(built.memory)
         recorder.subscribe(runtime.events)
         runtime.on_close(recorder.flush)
     return runtime
+
+
+def build_agent_registry(settings: Settings, llm: LLMProvider, bus: EventBus | None = None) -> AgentRegistry:
+    """The specialized agents, found by scanning ``app.agents`` (no list in the code), each run by the
+    Runtime's tool loop with its own instructions, model (``AGENT_MODELS``) and concurrency."""
+
+    def build(profile: AgentProfile, prompt: str) -> SpecialistAgent:
+        configured = profile.model_copy(
+            update={
+                "model": settings.agent_models.get(profile.name)
+                or profile.model
+                or settings.runtime_llm_model,
+                "max_concurrency": settings.agent_max_concurrency,
+            }
+        )
+        return ToolLoopSpecialist(
+            configured,
+            prompt,
+            llm,
+            max_tool_calls=settings.runtime_max_tool_calls,
+            output_chars=settings.runtime_tool_output_chars,
+            context_chars=settings.runtime_knowledge_chars,
+        )
+
+    return AgentRegistry(discover_agents(build), bus=bus)
+
+
+async def build_supervisor(
+    settings: Settings,
+    llm: LLMProvider,
+    bus: EventBus | None = None,
+    *,
+    registry: AgentRegistry | None = None,
+) -> SupervisorAgent:
+    """The Supervisor: rules then the LLM to choose agents, safe retries within the task budget, the
+    final report (LLM narrative over a factual table). ``registry`` overrides the discovered agents."""
+    monitor = ExecutionMonitor(bus)
+    strategies: list[SelectionStrategy] = [RuleSelector()]
+    if settings.supervisor_llm_selection:
+        strategies.append(
+            LLMSelector(llm, timeout=settings.supervisor_llm_timeout, model=settings.runtime_llm_model)
+        )
+    strategies.append(FallbackSelection())
+    registry = registry or build_agent_registry(settings, llm, bus)
+    budget = min(
+        settings.runtime_task_timeout, settings.supervisor_task_timeout or settings.runtime_task_timeout
+    )
+    coordinator = Coordinator(
+        registry,
+        CompositeSelector(strategies),
+        monitor,
+        retry=DelegationRetryPolicy(settings.supervisor_max_attempts),
+        task_timeout=budget,
+    )
+    reporter = SupervisorReporter(
+        monitor,
+        llm=llm if settings.supervisor_report_llm else None,
+        timeout=settings.runtime_response_timeout,
+    )
+    return SupervisorAgent(registry, coordinator, monitor, reporter)
 
 
 def dispatcher_specs(tools: ToolManager) -> Callable[[], dict[str, ToolSpec]]:

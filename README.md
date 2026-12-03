@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 13.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, adapters) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. The **MCP layer** discovers external MCP servers (project file, personal folder) and keeps persistent, monitored sessions with them over stdio, HTTP or WebSocket; their tools join the tool system automatically, and the platform's own capabilities are served as MCP servers for other clients. No multi-agent yet.
+> **Status: Sprint 14.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, adapters) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. The **MCP layer** discovers external MCP servers (project file, personal folder) and keeps persistent, monitored sessions with them over stdio, HTTP or WebSocket; their tools join the tool system automatically, and the platform's own capabilities are served as MCP servers for other clients. The **Supervisor Agent** makes it multi-agent: it gives each task of the plan to the right specialized agent (Architect, Coder, Tester, Reviewer), monitors them, retries temporary failures safely and writes a consolidated report; it never changes a file itself.
 
 ---
 
@@ -56,7 +56,7 @@ Try the tool pipeline on this project (local tools plus the tools of every MCP s
 uv run python scripts/test_tools.py
 ```
 
-Run a request through the Agent Runtime (plan, approvals, tools, answer). The tool loop needs a model that can call tools, e.g. `RUNTIME_LLM_MODEL=llama3.1:8b`:
+Run a request through the Agent Runtime (plan, supervisor and agents, approvals, tools, report). The tool loop needs a model that can call tools, e.g. `RUNTIME_LLM_MODEL=llama3.1:8b`:
 
 ```bash
 uv run python scripts/run_request.py "explain how the ToolManager executes a tool"
@@ -138,7 +138,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/providers/memorystore/` | `MemoryRepository` abstraction + SQLite (FTS5, WAL) and in-process repositories; the memory database. The only place that imports `sqlite3`. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
 | `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local; MCP tools are adapted by `app/mcp/tools.py`) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
-| `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
+| `app/agents/` | Agents. `base/` holds the chat `BaseAgent`, the specialized-agent contract (`specialist.py`) and agent discovery (`discovery.py`); `architect/`, `coder/`, `tester/`, `reviewer/` declare a profile and a prompt; `supervisor/` orchestrates them. See [Supervisor Agent](#supervisor-agent). |
 | `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root). Planning lives in `app/planning/`. |
 | `app/memory/` | Memory Engine core: five memory types behind one interface, retriever, summarizers, compression, redaction, cache. Imports no capability, tool or concrete provider. See [Memory Engine](#memory-engine). |
 | `app/prompts/` | Prompt templates, versioned separately from code. |
@@ -269,6 +269,13 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `RUNTIME_REQUESTS_PER_MINUTE` / `RUNTIME_TOOL_CALLS_PER_MINUTE` | `30` / `120` | Rate limits per session / per execution; `0` = unlimited |
 | `RUNTIME_DENIED_TOOLS` | `[]` | Tools the runtime never calls, e.g. `["git_push"]` |
 | `RUNTIME_RECORD_CONVERSATION` | `true` | Record requests and answers in the session's conversation memory |
+| `SUPERVISOR_ENABLED` | `true` | Tasks go to specialized agents through the Supervisor (`false`: the Runtime's single tool loop) |
+| `SUPERVISOR_MAX_ATTEMPTS` | `2` | Attempts per task; retries only temporary failures of tasks that do not change the project |
+| `SUPERVISOR_LLM_SELECTION` / `SUPERVISOR_LLM_TIMEOUT` | `true` / `20` | The LLM chooses only on ties or when no agent is made for the kind |
+| `SUPERVISOR_TASK_TIMEOUT` | unset | Budget per task shared by all attempts (unset: `RUNTIME_TASK_TIMEOUT`) |
+| `SUPERVISOR_REPORT_LLM` | `true` | An LLM narrative above the report's factual table |
+| `AGENT_MODELS` | `{}` | Model per agent, e.g. `{"coder": "llama3.1:8b"}` (default: `RUNTIME_LLM_MODEL`) |
+| `AGENT_MAX_CONCURRENCY` | `1` | Tasks an agent runs at once when the Runtime runs tasks in parallel |
 | `MCP_ENABLED` | `true` | Connect to the MCP servers discovered |
 | `MCP_CONFIG_PATH` | `mcp_servers.json` | Project servers (`mcpServers` format); a missing file means none |
 | `MCP_CONFIG_DIR` | `~/.config/ai-software-engineer/mcp.d` | Personal servers, one JSON file per server (overrides the project file) |
@@ -570,7 +577,7 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
 - **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
-- **Planner (Sprint 9, done) and supervisor (Sprint 14)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Planner (Sprint 9, done) and supervisor (Sprint 14, done)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -1368,6 +1375,219 @@ The future Supervisor and specialist agents are other handlers: `dispatcher.regi
 
 ---
 
+## Supervisor Agent
+
+The first multi-agent component. The Supervisor **orchestrates**: it validates the plan, gives each task to the agent made for it, monitors the agents, retries temporary failures when it is safe, checks what they claim, and writes one consolidated report. It **never changes a file**: specialized agents do the work, through the tools, and the developer still approves every change.
+
+It was built with the Spec Kit workflow, and the specification and diagrams were approved before any code was written. Everything is in [specs/008-supervisor-agent/](specs/008-supervisor-agent/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 9 diagrams plus the as-is graph;
+- the Graphify validation before and after implementation ([validation report](specs/008-supervisor-agent/graphify/validation.md)).
+
+### Supervisor responsibilities
+
+```mermaid
+flowchart TD
+    subgraph runtime["Agent Runtime (unchanged: scheduler, approvals, cancellation, history, events)"]
+        rt["AgentRuntime"]
+        hook["hook after_planning"]
+        disp["Dispatcher (task handlers)"]
+        writer["ResponseWriter port"]
+        bus["EventBus → history"]
+        loop["ToolLoopHandler"]
+    end
+    subgraph supervisor["app/agents/supervisor (orchestrates, never writes)"]
+        sa["SupervisorAgent<br/>review_plan · run · report"]
+        coord["Coordinator<br/>select → delegate → validate → retry"]
+        reg["AgentRegistry"]
+        sel["Selector<br/>rules → LLM → fallback"]
+        sdisp["Dispatcher<br/>deadline · cancellation · crash containment"]
+        sched["Scheduler<br/>shared deadline · per-agent slots"]
+        mon["ExecutionMonitor<br/>snapshot + events"]
+        rep["SupervisorReporter"]
+    end
+    subgraph contract["app/agents/base/specialist.py (shared contract)"]
+        spec["AgentProfile · Assignment · AgentResult<br/>SpecialistAgent · ToolLoopSpecialist · AgentToolbox"]
+    end
+    subgraph specialists["Specialized agents (found by scanning)"]
+        arch["Architect"]
+        coder["Coder"]
+        tester["Tester"]
+        reviewer["Reviewer"]
+    end
+    rt --> hook --> sa
+    rt --> disp --> sa
+    rt --> writer --> rep
+    sa --> coord
+    sa --> reg
+    sa --> rep
+    coord --> sel --> reg
+    coord --> sdisp
+    coord --> sched
+    coord --> mon --> bus
+    sdisp --> spec
+    reg --> spec
+    arch & coder & tester & reviewer -. implement .-> spec
+    spec --> loop
+    loop --> tm["ToolManager → local tools + MCP tools"]
+    container["app/container.py"] -. discovers agents, registers them, wires the Supervisor .-> reg
+```
+
+The Supervisor plugs into three extension points of the Agent Runtime and re-implements nothing. Scheduling, approvals, cancellation, the history and the events stay in the Runtime.
+
+| Runtime extension point | Supervisor | Responsibility |
+|---|---|---|
+| hook `after_planning` | `SupervisorAgent.review_plan` | validate the plan: names an agent for every task, warns when code changes have no test, verification or review task, routes tasks to itself, publishes `PlanReviewed` |
+| task handler `supervisor` | `SupervisorAgent.run` → `Coordinator` | one task: select an agent, delegate under the task's deadline, validate the result, retry when safe |
+| response writer | `SupervisorReporter` | the consolidated execution report |
+
+- **Decoupled in both directions.** The Supervisor knows agents only through the shared contract (`app/agents/base/specialist.py`) and the registry, and never imports a specific agent. Agents never import the Supervisor. The Runtime imports no agent. Architecture tests and Graphify rules check all three.
+- **Never writes.** The Supervisor imports no tool, capability, MCP or OS module (architecture test). Every tool call happens inside an agent, through the Runtime's toolbox.
+
+### Agent Registry
+
+`AgentRegistry` holds the specialized agents: `register`, `unregister`, `get`, `profiles()`, `capabilities()` (capability → agents), `kinds()` (task kind → agents) and `discover(kind, capabilities, modifies)`, which returns scored candidates. Registering and unregistering publish `AgentRegistered` and `AgentUnregistered`.
+
+Agents are **found, not listed**: every package of `app/agents/` that declares a `PROFILE` and a `PROMPT` is discovered at start-up (`base/discovery.py`). The composition root builds each one, so the Supervisor never creates an agent.
+
+| Agent | Handles (task kinds) | May modify | Instructions |
+|---|---|---|---|
+| `architect` | analyze, inspect, design | no | understand the structure, cite files, propose designs, never edit |
+| `coder` | implement, fix, migrate, configure, document | yes | read first, minimal changes, follow conventions, report the files changed |
+| `tester` | test, verify | yes | write and run tests, report the exact commands and results |
+| `reviewer` | review, report | no | review diffs and code, list problems by severity, never edit |
+
+Each agent is a `ToolLoopSpecialist`: the Runtime's tool loop with the agent's own system prompt and model (`AGENT_MODELS`, e.g. `{"coder": "llama3.1:8b"}`). Its `AgentToolbox` narrows the task's tools: an agent that may not modify gets **only read-only tools**, and any other call is refused (on top of the Runtime's own rule). It also records the files changed. A new agent is a package with a `PROFILE` and a `PROMPT`; no other change is needed.
+
+### Delegation strategy
+
+```mermaid
+flowchart TD
+    T["Runtime: task ready (dependencies done, approved if modifying)"] --> C["Coordinator.run(task)"]
+    C --> D["Deadline = start + task budget (shared by attempts)"]
+    D --> R["Registry.discover(kind, capabilities, modifies) → scored candidates"]
+    R --> S1{"RuleSelector:<br/>one best score?"}
+    S1 -->|yes| SEL["Selection (rules)"]
+    S1 -->|tie or none| S2{"LLMSelector (timeout):<br/>valid known agent?"}
+    S2 -->|yes| SEL2["Selection (llm)"]
+    S2 -->|no| S3["FallbackSelection: best score, then name (warning)"]
+    SEL & SEL2 & S3 --> SL["AgentSlots: wait for the agent's slot"]
+    SL --> X["Dispatcher: agent.run(assignment, context, AgentToolbox) under the deadline"]
+    X --> O{"result"}
+    O -->|ok + summary| V["validate: modifying task → a successful write? else unverified"]
+    V --> DONE["TaskOutcome ok → Runtime"]
+    O -->|failed| P{"retry policy:<br/>temporary? not modifying?<br/>attempt and time left?"}
+    P -->|yes| ALT["next attempt: best other candidate, else same agent · TaskRetried"]
+    ALT --> SL
+    P -->|no| FAIL["TaskOutcome failed (+ recommendation) → Runtime skips dependants"]
+    X -->|cancelled| CAN["CancelledError propagates: no retry"]
+```
+
+- **Selection: rules first** (`RuleSelector`). Each allowed agent gets a score: +100 when it handles the task's kind, +10 per capability of the task it uses. An agent that may not modify is never a candidate for a modifying task. The best score wins when it is unique.
+- **The LLM only when the rules cannot decide** (`LLMSelector`): on a tie, or when no agent is made for the kind. It answers JSON within `SUPERVISOR_LLM_TIMEOUT`, and its answer must name one of the candidates.
+- **Deterministic last resort** (`FallbackSelection`): best score, then name, with a note.
+
+  `CompositeSelector` chains the strategies, and any of them can be replaced or added.
+- **Delegation** (`Dispatcher`):
+  - each attempt runs under the task's **single time budget** (`RUNTIME_TASK_TIMEOUT`, or `SUPERVISOR_TASK_TIMEOUT` if lower), shared by every attempt;
+  - a cancellation stops the agent and starts no retry;
+  - an agent's crash becomes a failure, never a crash of the Supervisor;
+  - `AgentSlots` limits the tasks each agent runs at once (`AGENT_MAX_CONCURRENCY`) when the Runtime runs tasks in parallel.
+- **Retries** (`RetryPolicy`):
+  - only a **temporary** failure (timeout, unavailable model or server) of a task that **does not change the project**;
+  - by another capable agent first;
+  - at most `SUPERVISOR_MAX_ATTEMPTS` attempts, within the budget;
+  - a modifying task is **never retried automatically**: the report recommends what to do.
+- **Completion validation**: an empty result is a failure. A modifying task that recorded no successful change is reported **unverified**. A task's validation criteria are listed for the Tester and the developer, never claimed as checked.
+
+```mermaid
+flowchart LR
+    U["Developer: fix the login bug"] --> RT["Runtime"]
+    RT --> PL["Planner → plan<br/>T01 analyze · T02 fix · T03 verify · T04 review"]
+    PL --> SV["Supervisor.review_plan<br/>assign: T01→architect · T02→coder · T03→tester · T04→reviewer"]
+    SV --> A1["T01 Architect<br/>reads code (read-only tools)"]
+    A1 --> AP{"T02 modifies:<br/>developer approval (Runtime)"}
+    AP -->|approved| A2["T02 Coder<br/>edits files (write tools)"]
+    AP -->|refused| SK["T02 rejected · T03, T04 skipped"]
+    A2 --> A3["T03 Tester<br/>runs the tests"]
+    A3 --> A4["T04 Reviewer<br/>reviews the diff (read-only)"]
+    A4 --> RP["Supervisor report<br/>table + narrative"]
+    SK --> RP
+    RP --> RT2["Runtime response → developer"]
+```
+
+### Execution lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: plan reviewed, agent pre-assigned
+    pending --> assigned: Runtime runs the task · selection
+    assigned --> running: agent slot obtained
+    running --> succeeded: result validated
+    running --> failed: error
+    running --> timed_out: deadline reached
+    running --> cancelled: Runtime cancels
+    failed --> assigned: temporary · read-only · attempt + time left (other agent first)
+    timed_out --> assigned: time left (another attempt)
+    failed --> [*]: permanent, or modifying task (report recommends)
+    timed_out --> [*]: no time left
+    succeeded --> [*]
+    cancelled --> [*]
+    note right of succeeded
+        modifying task without a successful
+        write: succeeded but unverified
+    end note
+```
+
+1. **Plan review** (`after_planning`): every task gets an agent (or "decided at run time" when ambiguous), and warnings go to the developer.
+2. **Approvals** (Runtime): modifying tasks wait for the developer, exactly as before.
+3. **Delegation**: when the Runtime runs a task, the Supervisor selects, delegates, validates and retries.
+4. **Report**: the Runtime's response is the Supervisor's report:
+   - a short narrative written by the LLM from the facts (`SUPERVISOR_REPORT_LLM`), or a template;
+   - a factual table that never depends on the LLM:
+
+```
+| Task | Agent | Result | Attempts | Duration |
+|---|---|---|---|---|
+| T01 Analyze the login flow | architect | succeeded | 1 | 41.2s |
+| T02 Fix the token check | coder | succeeded | 1 | 88.0s |
+| T03 Run the tests | tester | succeeded | 2 | 35.1s |
+| T04 Review the change | reviewer | succeeded | 1 | 27.4s |
+```
+
+The structured `ExecutionReport` lists:
+- the objective and the plan;
+- per task: agent, result, attempts, duration, summary, changes;
+- the files changed, the failures with their causes, the retries and the unverified tasks;
+- the warnings and the next steps.
+
+### Monitoring model
+
+```mermaid
+flowchart LR
+    subgraph producers["Producers"]
+        sa["SupervisorAgent (plan review, report)"]
+        co["Coordinator via ExecutionMonitor"]
+        rg["AgentRegistry"]
+        rtx["Runtime (RequestStarted, TaskStarted, ToolExecuted, …)"]
+    end
+    sa -->|"PlanReviewed · ReportProduced"| bus
+    co -->|"AgentAssigned · AgentStarted · AgentCompleted · AgentFailed<br/>TaskRetried · CompletionValidated"| bus
+    rg -->|"AgentRegistered · AgentUnregistered"| bus
+    rtx --> bus
+    bus["Runtime EventBus<br/>(app/utils/events.py)"]
+    bus --> hist["Execution history (typed, register_event_type)"]
+    bus --> cli["CLI (scripts/run_request.py)"]
+    bus --> mem["MemoryRecorder"]
+    bus --> fut["future: dashboards, metrics"]
+```
+
+- **Events**: `PlanReviewed`, `AgentAssigned`, `AgentStarted`, `AgentCompleted`, `AgentFailed`, `TaskRetried`, `CompletionValidated` and `ReportProduced` are Runtime events (`register_event_type`). They travel on the Runtime's bus, are stored typed in the execution history, and are printed by `scripts/run_request.py`.
+- **Snapshot**: `supervisor.monitor.snapshot(execution_id)` gives, for every task, its state, active agent, attempts (agent, selector, state, duration, error, temporary or not) and summary.
+
+---
+
 ## MCP Integration
 
 The Model Context Protocol is the platform's standard way to use external tools and services. The MCP layer discovers servers, connects to them, keeps their sessions healthy, and puts their tools in the tool system. The runtime, the planner and future agents then use them through `ToolManager`, exactly like local tools, with no change to their code. In the other direction, the platform's own capabilities are served as MCP servers for other clients.
@@ -1672,8 +1892,8 @@ Future agents need nothing new: they receive `ToolManager`, where MCP tools alre
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
 1. **Single agent with a runtime (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) for chat. Since Sprint 12, the Agent Runtime runs requests end to end: plan, approvals, and a tool loop over `ToolManager` for each task.
-2. **Supervisor (Sprint 14).** A Supervisor task handler plugs into the runtime: it reviews and revises the plan, routes each task to the right agent, and decides on retries. The runtime keeps the approvals, the history and the events.
-3. **Supervisor and specialists (Sprint 15+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+2. **Supervisor and specialists (Sprint 14, done).** The Supervisor plugs into the Runtime. It reviews the plan, gives each task to the Architect, Coder, Tester or Reviewer, retries temporary failures safely and reports. The Runtime keeps the approvals, the history and the events.
+3. **Richer specialists (Sprint 15+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -1696,8 +1916,8 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **11** ✅ | Memory Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.2.0): five memory types behind one interface, SQLite + FTS5 storage, semantic recall on the shared embedding service, explained ranking, expiration, supersession, secret redaction, rolling compression with LLM/extractive summaries, agent context, 4 tools |
 | **12** ✅ | Agent Runtime (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.3.0): state machine, immutable execution context, memory and knowledge context sources, planner plan source, scheduler, dispatcher, LLM tool loop over `ToolManager`, approvals and questions with resume, read-only enforcement, events, hooks, middleware (logging, metrics, tracing, authorization, rate limiting), SQLite history, cancellation, CLI |
 | **13** ✅ | MCP Integration (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.4.0): discovery (platform servers, project file, personal folder), registry, persistent sessions with heartbeat and reconnection, health (latency, availability), router with safe retries, pluggable authentication (API key; OAuth declared), stdio/HTTP/SSE/WebSocket transports, event-driven tool sync, the platform's capabilities as MCP servers, CLI |
-| **14** | Supervisor: a task handler that reviews and revises plans and routes tasks to agents, with retries |
-| **15** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model, the Knowledge Engine and the Memory Engine |
+| **14** ✅ | Supervisor Agent (Spec Kit spec + Graphify-validated design, approved before coding): plan review, Agent Registry with discovery by scanning, rules-then-LLM selection, delegation under a shared deadline with cancellation and per-agent slots, safe retries (never for modifying tasks), completion validation, monitoring events in the history, consolidated report; Architect, Coder, Tester and Reviewer agents with their own prompts and permissions |
+| **15** | Richer specialists: review loops (tester and reviewer findings back to the coder, bounded), plan revision by the supervisor, per-agent context from the Project Model, Knowledge and Memory |
 | **16** | OAuth for MCP servers, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 
 ---
