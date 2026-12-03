@@ -336,6 +336,17 @@ class Settings(BaseSettings):
     agent_models: dict[str, str] = Field(default_factory=dict)  # e.g. {"coder": "llama3.1:8b"}
     agent_max_concurrency: int = Field(default=1, ge=1)
 
+    # Architect agent: deterministic analysis thresholds; the LLM only writes the design proposal.
+    architect_llm_timeout: float = Field(default=90.0, gt=0)
+    architect_max_modules: int = Field(default=2000, ge=10)
+    architect_god_module_lines: int = Field(default=800, ge=50)
+    architect_god_module_symbols: int = Field(default=40, ge=5)
+    architect_hub_fan: int = Field(default=10, ge=2)
+    architect_remember: bool = True  # key decisions and high risks into project memory
+    # Documents the platform writes outside the project (reports, designs); owner-only.
+    documents_dir: Path = Path("~/.local/share/ai-software-engineer/reports")
+    documents_max_bytes: int = Field(default=1_048_576, ge=1024)
+
     # MCP: external servers discovered from the project file and a personal folder (one file per server).
     mcp_enabled: bool = True
     mcp_config_path: Path = Path("mcp_servers.json")

@@ -356,6 +356,7 @@ def test_only_the_memory_capability_uses_the_engine() -> None:
         if MEMORY not in p.parents and any(m.startswith("app.memory") for m in imported_modules(p))
     )
     assert users == [
+        "capabilities/documents/service.py",  # reuses the memory engine's secret redaction
         "capabilities/memory/capability.py",
         "capabilities/memory/runtime.py",
         "capabilities/memory/scope.py",
@@ -525,3 +526,50 @@ def test_the_chat_agent_package_stays_free_of_the_runtime() -> None:
     the specialist contract is imported from its own module, not re-exported by the package."""
     assert not {m for m in imported_modules(AGENTS / "base" / "__init__.py") if m.startswith("app.runtime")}
     assert not {m for m in imported_modules(AGENTS / "base" / "agent.py") if m.startswith("app.runtime")}
+
+
+ARCHITECT = AGENTS / "architect"
+
+
+@pytest.mark.parametrize("path", sorted(ARCHITECT.rglob("*.py")), ids=lambda p: str(p.relative_to(AGENTS)))
+def test_the_architect_reaches_facts_through_tools_only(path: Path) -> None:
+    """No capability, engine, MCP, Supervisor or provider but the LLM: every fact comes from a tool."""
+    forbidden = (
+        "app.capabilities",
+        "app.planning",
+        "app.knowledge",
+        "app.memory",
+        "app.mcp",
+        "app.agents.supervisor",
+        "app.container",
+    )
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m.split(".")[0] in ("os", "pathlib", "subprocess", "shutil")
+        or (m.startswith("app.providers") and m != "app.providers.llm")
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+@pytest.mark.parametrize(
+    "name", ["dependency_analyzer.py", "smell_detector.py", "estimator.py", "strategist.py"]
+)
+def test_the_architect_analysis_is_pure(name: str) -> None:
+    used = {m for m in imported_modules(ARCHITECT / name) if m.startswith(("app.providers", "app.tools"))}
+    assert not used, f"architect/{name} imports {used}"
+
+
+def test_only_the_documents_capability_uses_the_documents_provider() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if (PROVIDERS / "documents") not in p.parents
+        and any(m.startswith("app.providers.documents") for m in imported_modules(p))
+    )
+    assert users == [
+        "capabilities/documents/__init__.py",
+        "capabilities/documents/service.py",
+        "capabilities/documents/tool.py",
+    ]

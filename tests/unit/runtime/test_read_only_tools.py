@@ -18,6 +18,8 @@ READ_ONLY = {
     "detect_entrypoints", "summarize_project", "create_plan", "analyze_request", "estimate_complexity",
     "validate_plan", "explain_plan", "index_project", "search_knowledge", "retrieve_context", "rebuild_index",
     "remember", "recall", "summarize_memory",
+    # documents live outside the project; the module graph is read from the code index
+    "save_document", "list_documents", "dependency_graph",
 }  # fmt: skip
 
 

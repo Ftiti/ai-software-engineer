@@ -14,8 +14,11 @@ from app.capabilities.code_intelligence.navigator import CodeNavigator
 from app.capabilities.code_intelligence.schemas import (
     ClassHierarchies,
     Definitions,
+    DependencyGraph,
     FileAnalysis,
     FileSummary,
+    GraphEdge,
+    GraphNode,
     ImportMatches,
     ModuleDependencies,
     ProjectSummary,
@@ -88,6 +91,33 @@ class CodeIntelligenceService:
     def module_dependencies(self, path: str) -> ModuleDependencies:
         return self._navigator().module_dependencies(self._analyzer.analyze_file(path).path)
 
+    def dependency_graph(self, path: str = ".", max_modules: int = 2000) -> DependencyGraph:
+        """The whole module graph from the index (no extra parsing): the architect's one-call view."""
+        index = self._indexer.build(path)
+        files = sorted(index.project.files, key=lambda f: f.path)
+        truncated = index.project.truncated or len(files) > max_modules
+        files = files[:max_modules]
+        modules = {f.module for f in files}
+        nodes = [_node(f) for f in files]
+        edges: Counter[tuple[str, str]] = Counter()
+        external: dict[str, set[str]] = {}
+        for file in files:
+            for imported in file.imports:
+                target = _internal_target(imported.target, imported.module, modules)
+                if target is not None:
+                    if target != file.module:
+                        edges[(file.module, target)] += 1
+                elif imported.module and not imported.module.startswith("."):
+                    external.setdefault(imported.module.split(".")[0], set()).add(file.module)
+        return DependencyGraph(
+            path=index.project.path,
+            nodes=nodes,
+            edges=[GraphEdge(source=s, target=t, imports=n) for (s, t), n in sorted(edges.items())],
+            external={name: len(users) for name, users in sorted(external.items())},
+            languages=dict(Counter(f.language for f in files)),
+            truncated=truncated,
+        )
+
     def index(self, path: str = ".") -> SymbolIndex:
         """Up-to-date index of the source files below ``path``, for in-process consumers (the project
         understanding engine reuses it instead of parsing again)."""
@@ -122,3 +152,32 @@ def _summarize(file: FileAnalysis) -> FileSummary:
         functions=kinds[SymbolKind.FUNCTION] + kinds[SymbolKind.METHOD],
         imports=len(file.imports),
     )
+
+
+LONG_FUNCTION_LINES = 60
+
+
+def _node(file: FileAnalysis) -> GraphNode:
+    kinds = Counter(symbol.kind for symbol in file.symbols)
+    functions = [s for s in file.symbols if s.kind in (SymbolKind.FUNCTION, SymbolKind.METHOD)]
+    return GraphNode(
+        module=file.module,
+        path=file.path,
+        language=file.language,
+        lines=max((s.end_line for s in file.symbols), default=0),
+        classes=kinds[SymbolKind.CLASS],
+        functions=len(functions),
+        long_functions=sum(1 for s in functions if s.end_line - s.line + 1 >= LONG_FUNCTION_LINES),
+        class_names=[s.name for s in file.symbols if s.kind is SymbolKind.CLASS][:30],
+    )
+
+
+def _internal_target(target: str, module: str, modules: set[str]) -> str | None:
+    """The project module an import refers to: the longest known prefix of its target or module."""
+    for name in (target, module):
+        parts = name.split(".")
+        for size in range(len(parts), 0, -1):
+            candidate = ".".join(parts[:size])
+            if candidate in modules:
+                return candidate
+    return None

@@ -13,6 +13,7 @@ from app.capabilities.code_intelligence.exceptions import CodeIntelligenceError
 from app.capabilities.code_intelligence.schemas import (
     AnalyzeFileRequest,
     AnalyzeProjectRequest,
+    DependencyGraphRequest,
     FindNamedRequest,
     FindReferencesRequest,
     FindSymbolRequest,
@@ -152,6 +153,20 @@ class ModuleDependenciesTool(CodeIntelligenceTool[ModuleDependenciesRequest]):
         return self._service.module_dependencies(params.path)
 
 
+class DependencyGraphTool(CodeIntelligenceTool[DependencyGraphRequest]):
+    name = "dependency_graph"
+    read_only = True
+    description = (
+        "The whole project's module graph in one call: every module (size, classes, functions, long "
+        "functions), the internal import edges between modules, and the external packages used. For "
+        "architecture analysis; use module_dependencies for one file."
+    )
+    input_model = DependencyGraphRequest
+
+    def _run(self, params: DependencyGraphRequest) -> BaseModel:
+        return self._service.dependency_graph(params.path, params.max_modules)
+
+
 TOOL_CLASSES: tuple[type[CodeIntelligenceTool[Any]], ...] = (
     AnalyzeCodeTool,
     AnalyzeFileTool,
@@ -163,6 +178,7 @@ TOOL_CLASSES: tuple[type[CodeIntelligenceTool[Any]], ...] = (
     FindReferencesTool,
     ClassHierarchyTool,
     ModuleDependenciesTool,
+    DependencyGraphTool,
 )
 
 

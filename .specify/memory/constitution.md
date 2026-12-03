@@ -1,5 +1,10 @@
 <!--
 Sync Impact Report
+- Version change: 1.4.0 → 1.5.0 (MINOR, Sprint 15, approved by the project owner on 2026-12-03)
+- Modified principle: II. Operating-System Isolation — adds providers/documents/ for the documents the
+  platform writes outside the project (reports, designs); enforced by tests/unit/test_architecture.py
+
+Previous change:
 - Version change: 1.3.0 → 1.4.0 (MINOR, Sprint 13, approved by the project owner on 2026-12-03)
 - Modified principle: II. Operating-System Isolation — adds providers/mcp/ as the only home of the MCP SDK
   (client sessions over every transport, the server processes started for stdio servers, the bridge that
@@ -58,7 +63,7 @@ Rationale: swapping a provider or adding a capability must never ripple through 
   embedding SDKs, `providers/vectorstore/` for vector database SDKs and the index they persist,
   `providers/memorystore/` for the memory database, `providers/runtimestore/` for the execution history, `providers/mcp/` for the MCP SDK (client sessions
   over every transport, the server processes started for stdio servers, the bridge that serves the
-  platform's tools).
+  platform's tools), `providers/documents/` for the documents the platform writes outside the project.
 - Services hold business logic only: no `os`, `subprocess`, `shutil` or vendor imports.
 - These rules MUST be enforced by architecture tests (`tests/unit/test_architecture.py`).
 
@@ -126,4 +131,4 @@ Rationale: every line has to be explainable to a beginner reading the project.
   (MAJOR: principle removed/redefined, MINOR: principle or section added, PATCH: wording).
 - `README.md` is the runtime guidance for contributors.
 
-**Version**: 1.4.0 | **Ratified**: 2026-11-27 | **Last Amended**: 2026-12-03
+**Version**: 1.5.0 | **Ratified**: 2026-11-27 | **Last Amended**: 2026-12-03

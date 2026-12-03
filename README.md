@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 14.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, adapters) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. The **MCP layer** discovers external MCP servers (project file, personal folder) and keeps persistent, monitored sessions with them over stdio, HTTP or WebSocket; their tools join the tool system automatically, and the platform's own capabilities are served as MCP servers for other clients. The **Supervisor Agent** makes it multi-agent: it gives each task of the plan to the right specialized agent (Architect, Coder, Tester, Reviewer), monitors them, retries temporary failures safely and writes a consolidated report; it never changes a file itself.
+> **Status: Sprint 15.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, adapters) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. The **MCP layer** discovers external MCP servers (project file, personal folder) and keeps persistent, monitored sessions with them over stdio, HTTP or WebSocket; their tools join the tool system automatically, and the platform's own capabilities are served as MCP servers for other clients. The **Supervisor Agent** makes it multi-agent: it gives each task of the plan to the right specialized agent (Architect, Coder, Tester, Reviewer), monitors them, retries temporary failures safely and writes a consolidated report; it never changes a file itself. The **Architect Agent** analyses the project (structure, dependency graph, cycles, coupling, public API, smells, patterns) and designs changes (impacted components, ordered implementation sequence, migration, rollback, risks, acceptance criteria, complexity), saving its reports outside the project.
 
 ---
 
@@ -124,7 +124,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/providers/llm/` | `LLMProvider` abstraction (`invoke`, `stream`, `model_info`) plus Ollama, OpenAI, Gemini and Groq providers. `create_llm_provider()` picks one from `LLM_PROVIDER`. See [LLM providers](#llm-providers). |
 | `app/container.py` | Composition root: the only place that creates the provider, the agent, the graph, the capabilities, the tool manager and the runtime (`build_runtime()`). |
 | `app/runtime/` | Agent Runtime: runs every request through its lifecycle (context, memory, knowledge, plan, approvals, tasks, response). Only orchestrates; knows the engines through ports. See [Agent Runtime](#agent-runtime). |
-| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/`, `memory/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine), [Memory Engine](#memory-engine) and [Planner Engine](#planner-engine). |
+| `app/capabilities/` | Domain features exposed to agents as tools plus usage instructions. `filesystem/`, `code_intelligence/`, `terminal/`, `git/`, `project/`, `knowledge/`, `memory/`, `documents/` and `planning/`. See [Filesystem capability](#filesystem-capability), [Code intelligence](#code-intelligence), [Terminal capability](#terminal-capability), [Git capability](#git-capability), [Project Understanding Engine](#project-understanding-engine), [Knowledge Engine](#knowledge-engine), [Memory Engine](#memory-engine) and [Planner Engine](#planner-engine). |
 | `app/knowledge/` | Knowledge Engine core: loaders, chunker, indexer, retriever, ranking, caches, source ports. Imports no capability, tool or concrete provider. See [Knowledge Engine](#knowledge-engine). |
 | `app/planning/` | Planner Engine core: request understanding, strategies, task graph, dependency resolution, scheduling, estimation, validation. Imports no capability, tool or OS provider; never executes. See [Planner Engine](#planner-engine). |
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
@@ -134,6 +134,7 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/providers/mcp/` | The only home of the `mcp` SDK (constitution 1.4.0): `connector.py` (protocol sessions over stdio, streamable HTTP, SSE, WebSocket), `server.py` (serves tools as an MCP server), `config.py` (reads server files and the environment). |
 | `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`; the shared `EmbeddingService` (batching, concurrency, normalisation) used by knowledge and memory. |
 | `app/providers/vectorstore/` | `VectorStore` abstraction + Chroma, Qdrant, in-memory; factory by `KNOWLEDGE_VECTOR_STORE`; the on-disk index. |
+| `app/providers/documents/` | Writes the documents the platform produces (reports, designs) outside the project, owner-only. |
 | `app/providers/runtimestore/` | `ExecutionStore` abstraction + SQLite and in-process stores: the runtime's execution history. |
 | `app/providers/memorystore/` | `MemoryRepository` abstraction + SQLite (FTS5, WAL) and in-process repositories; the memory database. The only place that imports `sqlite3`. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
@@ -269,6 +270,11 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `RUNTIME_REQUESTS_PER_MINUTE` / `RUNTIME_TOOL_CALLS_PER_MINUTE` | `30` / `120` | Rate limits per session / per execution; `0` = unlimited |
 | `RUNTIME_DENIED_TOOLS` | `[]` | Tools the runtime never calls, e.g. `["git_push"]` |
 | `RUNTIME_RECORD_CONVERSATION` | `true` | Record requests and answers in the session's conversation memory |
+| `ARCHITECT_LLM_TIMEOUT` | `90` | Seconds for the LLM to write the design proposal; beyond, a template from the same facts |
+| `ARCHITECT_GOD_MODULE_LINES` / `ARCHITECT_GOD_MODULE_SYMBOLS` / `ARCHITECT_HUB_FAN` | `800` / `40` / `10` | Smell thresholds |
+| `ARCHITECT_MAX_MODULES` | `2000` | Modules read from the dependency graph |
+| `ARCHITECT_REMEMBER` | `true` | Key decisions and high risks into project memory |
+| `DOCUMENTS_DIR` / `DOCUMENTS_MAX_BYTES` | `~/.local/share/ai-software-engineer/reports` / `1048576` | Where reports and designs are saved (owner-only, outside the project) |
 | `SUPERVISOR_ENABLED` | `true` | Tasks go to specialized agents through the Supervisor (`false`: the Runtime's single tool loop) |
 | `SUPERVISOR_MAX_ATTEMPTS` | `2` | Attempts per task; retries only temporary failures of tasks that do not change the project |
 | `SUPERVISOR_LLM_SELECTION` / `SUPERVISOR_LLM_TIMEOUT` | `true` / `20` | The LLM chooses only on ties or when no agent is made for the kind |
@@ -571,7 +577,7 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 - **Clean environment.** Commands receive only `TERMINAL_INHERITED_ENV` from the host, so API keys and tokens in the agent's environment do not leak. Variables that change what runs (`PATH`, `LD_PRELOAD`, `GIT_*`...) cannot be set. `NO_COLOR`, `PAGER=cat` and `GIT_TERMINAL_PROMPT=0` keep commands non-interactive.
 - **Limits.** Timeout per command (max `TERMINAL_MAX_TIMEOUT`, below `TOOL_TIMEOUT`); output capped per stream, keeping the beginning and the end; cancellation and timeout kill child processes too.
 
-**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 16), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
+**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 17), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
 
 ### Integration with the next sprints
 
@@ -1453,7 +1459,7 @@ Agents are **found, not listed**: every package of `app/agents/` that declares a
 
 | Agent | Handles (task kinds) | May modify | Instructions |
 |---|---|---|---|
-| `architect` | analyze, inspect, design | no | understand the structure, cite files, propose designs, never edit |
+| `architect` | analyze, inspect, design | no | its own deterministic analysis pipeline; see [Architect Agent](#architect-agent) |
 | `coder` | implement, fix, migrate, configure, document | yes | read first, minimal changes, follow conventions, report the files changed |
 | `tester` | test, verify | yes | write and run tests, report the exact commands and results |
 | `reviewer` | review, report | no | review diffs and code, list problems by severity, never edit |
@@ -1585,6 +1591,150 @@ flowchart LR
 
 - **Events**: `PlanReviewed`, `AgentAssigned`, `AgentStarted`, `AgentCompleted`, `AgentFailed`, `TaskRetried`, `CompletionValidated` and `ReportProduced` are Runtime events (`register_event_type`). They travel on the Runtime's bus, are stored typed in the execution history, and are printed by `scripts/run_request.py`.
 - **Snapshot**: `supervisor.monitor.snapshot(execution_id)` gives, for every task, its state, active agent, attempts (agent, selector, state, duration, error, temporary or not) and summary.
+
+---
+
+## Architect Agent
+
+The Architect **analyses** a project and **designs** changes. It never modifies the project: every fact comes from read-only tools, and its documents are saved outside the project. The Supervisor gives it `analyze`, `inspect` and `design` tasks.
+
+It was built with the Spec Kit workflow, and the specification, diagrams and constitution amendment 1.5.0 were approved before any code was written. Everything is in [specs/009-architect-agent/](specs/009-architect-agent/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 8 diagrams plus the as-is graph;
+- the Graphify validation before and after implementation ([validation report](specs/009-architect-agent/graphify/validation.md)).
+
+```mermaid
+flowchart TD
+    sup["Supervisor<br/>(assigns analyze / inspect / design tasks,<br/>equips them with the Architect's capabilities)"] --> agent
+    subgraph architect["app/agents/architect (read-only, deterministic except the proposal)"]
+        agent["ArchitectAgent<br/>(SpecialistAgent)"]
+        an["analyzer<br/>FactGatherer"]
+        da["dependency_analyzer"]
+        sd["smell_detector"]
+        es["estimator"]
+        st["strategist"]
+        de["designer"]
+        rp["reporter"]
+        agent --> an --> da --> sd --> es --> st --> de --> rp
+    end
+    an -->|read-only tools via ToolInvoker| tm["ToolManager"]
+    rp -->|save_document · remember| tm
+    de --> llm["LLMProvider"]
+    tm --> proj["analyze_project<br/>(Project Understanding)"]
+    tm --> depgraph["dependency_graph (new)<br/>(Code Intelligence index)"]
+    tm --> know["retrieve_context<br/>(Knowledge Engine)"]
+    tm --> mem["recall · remember<br/>(Memory Engine)"]
+    tm --> docs["save_document (new capability)<br/>→ providers/documents<br/>~/.local/share/…/reports"]
+    rp -->|AgentResult: summary + report location| sup
+```
+
+### Analysis: deterministic
+
+```mermaid
+flowchart LR
+    T["task + request"] --> G1["analyze_project → ProjectFacts<br/>structure · units · frameworks · style · layers<br/>config · tests · build · conventions"]
+    T --> G2["dependency_graph → GraphFacts<br/>modules · edges · lines · classes · external"]
+    T --> G3["retrieve_context → passages (citations)"]
+    T --> G4["recall → previous decisions"]
+    G1 & G2 & G3 & G4 --> F["ArchitectureFacts + coverage notes<br/>(a missing tool = a note, never a failure)"]
+    F --> D["DependencyAnalyzer<br/>components · edges · SCC cycles<br/>fan-in/out · instability · public API · hubs"]
+    D --> I["Impact<br/>seeds (targets, paths, citations, words)<br/>+ dependents (depth 2) → components"]
+    D --> S["SmellDetector<br/>cycles · god · hub · unstable dependency<br/>long functions · missing tests · config sprawl<br/>+ patterns"]
+    I & S --> E["ComplexityEstimator<br/>level · hours · confidence · reasons"]
+```
+
+- **Facts through tools only** (constitution III). At most 4 read-only calls:
+  - `analyze_project`: the Project Model;
+  - `dependency_graph`, a **new** Code Intelligence tool: the whole module graph in one call, read from the existing index without re-parsing;
+  - `retrieve_context`: the Knowledge Engine;
+  - `recall`: earlier decisions from memory.
+
+  A tool that is missing or fails becomes a **coverage note**: the report says what was not analysed. The same project always gives the same facts.
+- **What is analysed**: project structure, units, languages, frameworks, architecture style and layers, module boundaries, entry points, configuration, CI, Docker, testing strategy, build system and conventions (every project). For the languages Code Intelligence parses (Python today), it also analyses the dependency graph, components, cycles, coupling and the public API.
+- **Components** are packages: `app.runtime`, or one level deeper under a container of sub-packages (`app.capabilities.git`).
+  - Coupling: fan-in, fan-out and instability per component.
+  - Cycles: strongly connected components (Tarjan) of the module and component graphs.
+  - Public API: the modules most used by other components.
+  - External libraries: the standard library is excluded.
+- **Impact of a task**:
+  - the modules named by path or module name in the task (a bare file name only when it designates one file) and by the knowledge search;
+  - without such names, words of the task matching module names (the root package excluded);
+  - plus the modules that **import them directly**.
+
+  A run on this repository showed that going one level further reaches the composition root, and through it almost everything.
+- **Smells**: every smell comes with its evidence and a refactoring suggestion. Without data, no smell is reported.
+
+| Smell | Rule | Severity |
+|---|---|---|
+| cyclic dependency | modules or components importing each other in a loop | high |
+| god module | ≥ `ARCHITECT_GOD_MODULE_LINES` lines or ≥ `ARCHITECT_GOD_MODULE_SYMBOLS` classes and functions | medium |
+| hub module | fan-in ≥ `ARCHITECT_HUB_FAN` and fan-out ≥ half of it | medium |
+| unstable dependency | a stable component (I < 0.3) depending on an unstable one (I > 0.7) | low |
+| long functions | ≥ 3 functions of 60 lines or more in a module | low |
+| missing tests | no test framework and no test file (high), or tests without a command to run them (medium) | high / medium |
+| configuration sprawl | ≥ 15 configuration files | low |
+
+- **Patterns**: classes named as Factory, Registry, Adapter, Strategy, Repository, Service, Facade (Engine, Manager), Observer (EventBus), Middleware, Command or Builder, plus the architecture styles found by the Project Model.
+
+### Design: deterministic strategy, LLM proposal
+
+```mermaid
+flowchart TD
+    IN["facts · analysis · impact · smells · estimate"] --> ST["Strategist (deterministic)"]
+    ST --> SEQ["sequence: prepare tests if missing →<br/>impacted components in dependency order → verify → document"]
+    ST --> MIG{"migrate task or<br/>public API impacted?"}
+    MIG -->|yes| MS["migration: expand → migrate callers (listed) → contract"]
+    MIG -->|no| NM["no migration"]
+    ST --> RB["rollback: small commits · reversible config · old path kept · backup if data"]
+    ST --> RK["risks: smells in impact · cycles touched · no tests · high fan-in changed · partial coverage"]
+    ST --> AC["acceptance criteria: task validation · tests pass · no new cycle · API unchanged or callers migrated"]
+    SEQ & MS & NM & RB & RK & AC --> DS{"Designer: LLM within ARCHITECT_LLM_TIMEOUT"}
+    DS -->|valid JSON| P1["proposal + decisions + alternatives (llm)"]
+    DS -->|text only| P2["text as proposal (llm, warning)"]
+    DS -->|timeout / failure| P3["template proposal from the strategy (warning)"]
+    P1 & P2 & P3 --> TD["TechnicalDesign"]
+```
+
+- **Complexity**: level, hours range and confidence, computed from:
+  - impacted modules and components;
+  - cycles and smells in the impacted area;
+  - a changed public API;
+  - missing tests;
+  - migration.
+
+  Every point is a stated reason; the confidence drops when the analysis was partial.
+- **Implementation sequence**: tests first when there are none, then the impacted components in **dependency order** (dependencies first; the members of a cycle together), then verification and documentation.
+- **Migration** (migrate tasks, or a changed public API): expand → migrate the callers (listed) → contract.
+- **Rollback**: separate revertible commits, reversible configuration, the old path kept until the contract step, a backup before data or schema changes.
+- **Risks** (likelihood, impact, mitigation): cycles touched, god or hub modules changed, public API changes, missing tests, partial analysis.
+- **Acceptance criteria**: the task's own validation, the project's test command, no new cycle, the public API unchanged or its callers migrated, the documentation updated.
+- **Proposal**: the LLM writes the architecture proposal, decisions and alternatives as JSON, from the facts, within `ARCHITECT_LLM_TIMEOUT`. A text answer is kept with a warning. A failure or a timeout gives the template proposal built from the same facts, so the design is never missing. The LLM never changes facts, sequence, risks, estimate or criteria.
+
+### Deliverables
+
+Every task produces one Markdown document. Its sections:
+- architecture report;
+- dependency analysis (components table, cycles, hubs, public API, external libraries);
+- patterns and smells;
+- impacted components;
+- technical design: proposal, decisions, alternatives, implementation sequence, migration, rollback, risk analysis, acceptance criteria;
+- complexity;
+- previous decisions;
+- sources;
+- coverage.
+
+- **Saved outside the project** with the new `save_document` tool (`documents` capability, read-only because it never touches the project). Documents go to `~/.local/share/ai-software-engineer/reports/<project-id>/`, owner-only, with secrets redacted; `list_documents` finds them again. The OS write lives in `providers/documents/` (constitution 1.5.0).
+- **Remembered**: up to 5 decisions and the high risks go into project memory (`remember`), so the Coder and later sessions recall them.
+- **Returned to the Supervisor**: an executive summary (components, smells, impact, proposal, sequence, high risks, complexity, coverage, the document's location), shown in the final report and kept in the history.
+
+### Decoupling
+
+The Architect imports no capability, engine, MCP module, Supervisor or provider other than the LLM. Its analysis modules import neither the tool system nor any provider (architecture tests, Graphify).
+
+Two small, generic changes made it possible without coupling:
+- **Capabilities follow the agent**: the Supervisor gives each task the capabilities of the agent it assigns. A design task has none in the plan; the read-only rules are unchanged.
+- **Custom agents**: an agent package may declare `build_agent(ctx)` to provide its own implementation. The Architect uses it; the others keep the generic tool loop.
 
 ---
 
@@ -1893,7 +2043,7 @@ The graph is designed so that going from one agent to several only adds nodes; e
 
 1. **Single agent with a runtime (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) for chat. Since Sprint 12, the Agent Runtime runs requests end to end: plan, approvals, and a tool loop over `ToolManager` for each task.
 2. **Supervisor and specialists (Sprint 14, done).** The Supervisor plugs into the Runtime. It reviews the plan, gives each task to the Architect, Coder, Tester or Reviewer, retries temporary failures safely and reports. The Runtime keeps the approvals, the history and the events.
-3. **Richer specialists (Sprint 15+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+3. **Richer specialists (Sprint 16+).** The Architect already runs its own analysis pipeline (Sprint 15). Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -1917,8 +2067,9 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **12** ✅ | Agent Runtime (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.3.0): state machine, immutable execution context, memory and knowledge context sources, planner plan source, scheduler, dispatcher, LLM tool loop over `ToolManager`, approvals and questions with resume, read-only enforcement, events, hooks, middleware (logging, metrics, tracing, authorization, rate limiting), SQLite history, cancellation, CLI |
 | **13** ✅ | MCP Integration (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.4.0): discovery (platform servers, project file, personal folder), registry, persistent sessions with heartbeat and reconnection, health (latency, availability), router with safe retries, pluggable authentication (API key; OAuth declared), stdio/HTTP/SSE/WebSocket transports, event-driven tool sync, the platform's capabilities as MCP servers, CLI |
 | **14** ✅ | Supervisor Agent (Spec Kit spec + Graphify-validated design, approved before coding): plan review, Agent Registry with discovery by scanning, rules-then-LLM selection, delegation under a shared deadline with cancellation and per-agent slots, safe retries (never for modifying tasks), completion validation, monitoring events in the history, consolidated report; Architect, Coder, Tester and Reviewer agents with their own prompts and permissions |
-| **15** | Richer specialists: review loops (tester and reviewer findings back to the coder, bounded), plan revision by the supervisor, per-agent context from the Project Model, Knowledge and Memory |
-| **16** | OAuth for MCP servers, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
+| **15** ✅ | Architect Agent (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.5.0): deterministic analysis through read-only tools (new `dependency_graph` tool), components, Tarjan cycles, coupling, public API, impact by direct importers, 7 smells with evidence, patterns, complexity with reasons, dependency-ordered strategy with migration, rollback, risks and acceptance criteria, LLM proposal with template fallback, Markdown reports saved outside the project (new `documents` capability), decisions remembered |
+| **16** | Richer specialists: review loops (tester and reviewer findings back to the coder, bounded), plan revision by the supervisor, per-agent context from the Project Model, Knowledge and Memory |
+| **17** | OAuth for MCP servers, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 
 ---
 

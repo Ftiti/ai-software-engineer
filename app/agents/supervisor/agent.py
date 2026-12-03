@@ -48,13 +48,21 @@ class SupervisorAgent:
         if plan is None or plan.status is not PlanStatus.READY:
             return None
         assignments, warnings = preassign(plan, self.registry)
-        tasks = [
-            task.model_copy(update={"handler": self.name}) if task.handler == DEFAULT_HANDLER else task
-            for task in plan.tasks
-        ]
+        tasks = [self._equip(task, assignments.get(task.id)) for task in plan.tasks]
         await self.monitor.plan_reviewed(context, assignments, warnings)
         reviewed = plan.model_copy(update={"tasks": tasks, "warnings": [*plan.warnings, *warnings]})
         return context.evolve(plan=reviewed, warnings=(*context.warnings, *warnings))
+
+    def _equip(self, task: WorkTask, agent: str | None) -> WorkTask:
+        """Route the task to the Supervisor and give it the tools of its agent's capabilities (a design
+        task has none in the plan). Read-only rules are unchanged: they depend on the task, not on this."""
+        if task.handler != DEFAULT_HANDLER:
+            return task
+        capabilities = list(task.capabilities)
+        if agent is not None and agent in self.registry:
+            extra = self.registry.get(agent).profile.capabilities
+            capabilities += [c for c in extra if c not in capabilities]
+        return task.model_copy(update={"handler": self.name, "capabilities": capabilities})
 
     async def run(self, task: WorkTask, context: ExecutionContext, tools: ToolInvoker) -> TaskOutcome:
         return await self.coordinator.run(task, context, tools)

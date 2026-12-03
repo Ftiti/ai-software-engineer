@@ -21,6 +21,8 @@ _CONFIG_PREFIXES = (
     "MCP_",
     "SUPERVISOR_",
     "AGENT_",
+    "ARCHITECT_",
+    "DOCUMENTS_",
     "TOOL_",
     "FS_",
     "CODE_",

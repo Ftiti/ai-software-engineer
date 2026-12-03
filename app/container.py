@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agents.base import BaseAgent
-from app.agents.base.discovery import discover_agents
-from app.agents.base.specialist import AgentProfile, SpecialistAgent, ToolLoopSpecialist
+from app.agents.base.discovery import AgentBuildContext, AgentDefinition, discover_agents
+from app.agents.base.specialist import SpecialistAgent, ToolLoopSpecialist
 from app.agents.supervisor import (
     AgentRegistry,
     CompositeSelector,
@@ -38,6 +38,7 @@ from app.capabilities.code_intelligence import (
     build_code_intelligence_capability,
     build_code_intelligence_service,
 )
+from app.capabilities.documents import build_documents_capability, build_documents_service
 from app.capabilities.filesystem import (
     FilesystemService,
     build_filesystem_capability,
@@ -159,6 +160,10 @@ def build_components(settings: Settings, *, llm: LLMProvider | None = None) -> C
     if settings.memory_enabled:  # the memory database is opened on first use, never at start-up
         built.memory = build_memory_engine(settings, llm=llm)
         built.capabilities.append(build_memory_capability(built.memory, built.project, files))
+    # Documents (reports, designs) are written outside the project, never in it.
+    built.capabilities.append(
+        build_documents_capability(build_documents_service(settings, built.project, files))
+    )
     names = [c.name for c in built.capabilities]
     built.planner = build_planner(settings, llm=llm, project=built.project, capabilities=names)
     built.capabilities.append(
@@ -354,18 +359,21 @@ def build_agent_registry(settings: Settings, llm: LLMProvider, bus: EventBus | N
     """The specialized agents, found by scanning ``app.agents`` (no list in the code), each run by the
     Runtime's tool loop with its own instructions, model (``AGENT_MODELS``) and concurrency."""
 
-    def build(profile: AgentProfile, prompt: str) -> SpecialistAgent:
+    def build(definition: AgentDefinition) -> SpecialistAgent:
+        profile = definition.profile
         configured = profile.model_copy(
             update={
-                "model": settings.agent_models.get(profile.name)
-                or profile.model
-                or settings.runtime_llm_model,
+                "model": (
+                    settings.agent_models.get(profile.name) or profile.model or settings.runtime_llm_model
+                ),
                 "max_concurrency": settings.agent_max_concurrency,
             }
         )
+        if definition.factory is not None:  # an agent with its own pipeline (e.g. the Architect)
+            return definition.factory(AgentBuildContext(configured, definition.prompt, llm, settings))
         return ToolLoopSpecialist(
             configured,
-            prompt,
+            definition.prompt,
             llm,
             max_tool_calls=settings.runtime_max_tool_calls,
             output_chars=settings.runtime_tool_output_chars,

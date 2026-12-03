@@ -207,3 +207,36 @@ class ModuleDependencies(BaseModel):
     module: str
     imports: list[ModuleImport]
     imported_by: list[ImportInfo] = Field(description="Imports of this module in other project files")
+
+
+class DependencyGraphRequest(BaseModel):
+    path: str = Field(default=".", description="Project directory, relative to the workspace")
+    max_modules: int = Field(default=2000, ge=1, le=20000, description="Modules kept (largest projects)")
+
+
+class GraphNode(BaseModel):
+    module: str
+    path: str
+    language: str
+    lines: int = Field(description="Last line of the last definition (an approximation of the size)")
+    classes: int
+    functions: int = Field(description="Functions and methods")
+    long_functions: int = Field(description="Functions and methods of 60 lines or more")
+    class_names: list[str] = Field(default_factory=list, description="At most 30")
+
+
+class GraphEdge(BaseModel):
+    source: str
+    target: str
+    imports: int
+
+
+class DependencyGraph(BaseModel):
+    """The project's module graph in one call: modules, internal import edges, external packages."""
+
+    path: str
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    external: dict[str, int] = Field(description="Top-level external package -> number of importing modules")
+    languages: dict[str, int]
+    truncated: bool = False
