@@ -9,7 +9,7 @@ the LLM, so one bad call never stops the agent loop.
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from app.tools.interfaces import (
     ToolExecutionError,
@@ -28,6 +28,7 @@ class ToolManager:
     def __init__(self, registry: ToolRegistry, *, timeout: float | None = None) -> None:
         self._registry = registry
         self._timeout = timeout
+        self._closers: list[Callable[[], Awaitable[None]]] = []
 
     @property
     def registry(self) -> ToolRegistry:
@@ -50,6 +51,15 @@ class ToolManager:
                 request, f"Tool {request.tool_name!r} failed: {type(exc).__name__}: {exc}"
             )
         return ToolResult.success(request, output)
+
+    def on_close(self, closer: Callable[[], Awaitable[None]]) -> None:
+        """Run ``closer`` when the manager closes (e.g. close the sessions of MCP servers)."""
+        self._closers.append(closer)
+
+    async def close(self) -> None:
+        for closer in reversed(self._closers):
+            await closer()
+        self._closers.clear()
 
     async def execute_many(self, requests: Iterable[ToolRequest]) -> list[ToolResult]:
         """Run independent requests concurrently (an LLM may emit several tool calls at once).

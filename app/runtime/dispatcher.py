@@ -32,14 +32,14 @@ class Dispatcher:
         *,
         handlers: Iterable[TaskHandler] = (),
         middleware: MiddlewareChain | None = None,
-        catalog: Mapping[str, Sequence[str]] | None = None,
+        catalog: Mapping[str, Sequence[str]] | Callable[[], Mapping[str, Sequence[str]]] | None = None,
         policy: AuthorizationPolicy | None = None,
     ) -> None:
         self._plan_source = plan_source
         self._tools = tools
         self._handlers: dict[str, TaskHandler] = {}
         self.middleware = middleware or MiddlewareChain()
-        self._catalog = {name: list(tools_) for name, tools_ in (catalog or {}).items()}
+        self._catalog = catalog or {}
         self.policy = policy or AuthorizationPolicy()
         for handler in handlers:
             self.register(handler)
@@ -59,7 +59,8 @@ class Dispatcher:
     def tool_specs(self, task: WorkTask) -> list[ToolSpec]:
         """The tools offered to ``task``: those of its capabilities that the policy allows."""
         specs = self.specs_by_name()
-        names = dict.fromkeys(name for c in task.capabilities for name in self._catalog.get(c, ()))
+        catalog = self._catalog() if callable(self._catalog) else self._catalog  # tools may come and go
+        names = dict.fromkeys(name for c in task.capabilities for name in catalog.get(c, ()))
         return [
             specs[name]
             for name in names

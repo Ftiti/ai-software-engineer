@@ -1,5 +1,11 @@
 <!--
 Sync Impact Report
+- Version change: 1.3.0 → 1.4.0 (MINOR, Sprint 13, approved by the project owner on 2026-12-03)
+- Modified principle: II. Operating-System Isolation — adds providers/mcp/ as the only home of the MCP SDK
+  (client sessions over every transport, the server processes started for stdio servers, the bridge that
+  serves the platform's tools); enforced by tests/unit/test_architecture.py
+
+Previous change:
 - Version change: 1.2.0 → 1.3.0 (MINOR, Sprint 12, approved by the project owner on 2026-12-01)
 - Modified principle: II. Operating-System Isolation — adds providers/runtimestore/ for the execution
   history (sqlite3 importable only in providers/memorystore and providers/runtimestore; enforced by
@@ -50,7 +56,9 @@ Rationale: swapping a provider or adding a capability must never ripple through 
 - Only `app/providers/` may touch the operating system: `providers/filesystem/` for files,
   `providers/terminal/` for processes, `providers/llm/` for LLM SDKs, `providers/embeddings/` for
   embedding SDKs, `providers/vectorstore/` for vector database SDKs and the index they persist,
-  `providers/memorystore/` for the memory database, `providers/runtimestore/` for the execution history.
+  `providers/memorystore/` for the memory database, `providers/runtimestore/` for the execution history, `providers/mcp/` for the MCP SDK (client sessions
+  over every transport, the server processes started for stdio servers, the bridge that serves the
+  platform's tools).
 - Services hold business logic only: no `os`, `subprocess`, `shutil` or vendor imports.
 - These rules MUST be enforced by architecture tests (`tests/unit/test_architecture.py`).
 
@@ -118,4 +126,4 @@ Rationale: every line has to be explainable to a beginner reading the project.
   (MAJOR: principle removed/redefined, MINOR: principle or section added, PATCH: wording).
 - `README.md` is the runtime guidance for contributors.
 
-**Version**: 1.3.0 | **Ratified**: 2026-11-27 | **Last Amended**: 2026-12-01
+**Version**: 1.4.0 | **Ratified**: 2026-11-27 | **Last Amended**: 2026-12-03

@@ -1,4 +1,4 @@
-"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendments 1.1.0-1.3.0)."""
+"""Dependency rules: vendor SDKs only in their provider package (constitution II, amendments 1.1.0-1.4.0)."""
 
 import ast
 from pathlib import Path
@@ -11,12 +11,14 @@ LLM_SDKS = ("langchain_groq", "ollama", "openai", "groq", "google")
 EMBEDDING_CAPABLE_SDKS = ("langchain_ollama", "langchain_openai", "langchain_google_genai")
 VECTOR_SDKS = ("chromadb", "qdrant_client")
 DATABASE_MODULES = ("sqlite3",)
+MCP_SDKS = ("mcp", "websockets", "uvicorn", "starlette", "httpx")
 # vendor package -> provider folders allowed to import it
 VENDOR_HOMES: dict[str, tuple[Path, ...]] = {
     **dict.fromkeys(LLM_SDKS, (PROVIDERS / "llm",)),
     **dict.fromkeys(EMBEDDING_CAPABLE_SDKS, (PROVIDERS / "llm", PROVIDERS / "embeddings")),
     **dict.fromkeys(VECTOR_SDKS, (PROVIDERS / "vectorstore",)),
     **dict.fromkeys(DATABASE_MODULES, (PROVIDERS / "memorystore", PROVIDERS / "runtimestore")),
+    **dict.fromkeys(MCP_SDKS, (PROVIDERS / "mcp",)),
 }
 
 
@@ -48,7 +50,8 @@ def test_vendor_sdks_only_in_their_provider_package(path: Path) -> None:
 OS_MODULES = ("os", "shutil", "tempfile", "io", "glob")
 FILESYSTEM_PROVIDERS = APP / "providers" / "filesystem"
 TERMINAL_PROVIDERS = APP / "providers" / "terminal"
-OS_PROVIDERS = (FILESYSTEM_PROVIDERS, TERMINAL_PROVIDERS)
+# providers/mcp reads its server files and the environment (${VAR} references, API keys): 1.4.0
+OS_PROVIDERS = (FILESYSTEM_PROVIDERS, TERMINAL_PROVIDERS, APP / "providers" / "mcp")
 NON_PROVIDER_SOURCES = sorted(
     p for p in APP.rglob("*.py") if not any(provider in p.parents for provider in OS_PROVIDERS)
 )
@@ -411,3 +414,51 @@ def test_only_adapters_and_the_composition_root_use_the_runtime() -> None:
         "capabilities/project/runtime.py",
         "container.py",
     ]
+
+
+MCP_LAYER = APP / "mcp"
+MCP_SERVERS = MCP_LAYER / "servers"
+MCP_CORE_SOURCES = sorted(p for p in MCP_LAYER.rglob("*.py") if MCP_SERVERS not in p.parents)
+
+
+@pytest.mark.parametrize("path", MCP_CORE_SOURCES, ids=lambda p: str(p.relative_to(MCP_LAYER)))
+def test_mcp_core_knows_no_capability_engine_or_sdk(path: Path) -> None:
+    """The MCP layer uses the tool system, the shared event bus and its provider's contracts only; the
+    platform servers (servers/) are entry points built by the composition root."""
+    forbidden = (
+        "app.capabilities",
+        "app.runtime",
+        "app.planning",
+        "app.knowledge",
+        "app.memory",
+        "app.agents",
+        "app.orchestration",
+        "app.container",
+    )
+    used = {
+        m
+        for m in imported_modules(path)
+        if m.startswith(forbidden)
+        or m in ("os", "pathlib.Path")
+        or (m.startswith("app.providers") and m != "app.providers.mcp")
+    }
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+@pytest.mark.parametrize("path", sorted((APP / "tools").rglob("*.py")), ids=lambda p: str(p.relative_to(APP)))
+def test_tool_system_knows_no_protocol(path: Path) -> None:
+    """MCP tools are adapted by the MCP layer: the tool system imports neither MCP nor any provider."""
+    used = {m for m in imported_modules(path) if m.startswith(("app.mcp", "app.providers"))}
+    assert not used, f"{path.relative_to(APP)} imports {used}"
+
+
+def test_only_the_composition_root_and_platform_servers_use_the_mcp_layer() -> None:
+    users = sorted(
+        str(p.relative_to(APP))
+        for p in APP.rglob("*.py")
+        if MCP_LAYER not in p.parents and any(m.startswith("app.mcp") for m in imported_modules(p))
+    )
+    assert users == ["container.py"]
+    assert {
+        m for p in MCP_SERVERS.rglob("*.py") for m in imported_modules(p) if m.startswith("app.runtime")
+    } == set()

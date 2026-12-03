@@ -9,7 +9,7 @@ It is built on:
 - **Ollama** as the default local LLM, with OpenAI, Gemini and Groq available
 - **MCP (Model Context Protocol)** as the main way to add tools
 
-> **Status: Sprint 12.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, local and MCP adapters, real MCP client) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. No multi-agent yet.
+> **Status: Sprint 13.** The LangGraph engine runs end to end on a provider-independent LLM layer (Ollama, OpenAI, Gemini, Groq). The tool system (registry, manager, adapters) carries eight capabilities: safe filesystem access, code intelligence, safe command execution, safe Git operations, a project understanding engine that turns a repository into a reusable Project Model, a Planner Engine that turns a request into a validated execution plan (without executing anything), a Knowledge Engine that indexes the project and retrieves ranked, cited knowledge (hybrid search over Chroma or Qdrant, Ollama/OpenAI/Gemini embeddings), and a Memory Engine that remembers conversations, project decisions and preferences across sessions (five memory types, semantic recall, compression of long conversations). The **Agent Runtime** runs a request end to end: it gathers memory and knowledge, has it planned, asks the developer's approval before every change, runs each task with the tools the LLM chooses, and answers, with events, middleware and a resumable history. The **MCP layer** discovers external MCP servers (project file, personal folder) and keeps persistent, monitored sessions with them over stdio, HTTP or WebSocket; their tools join the tool system automatically, and the platform's own capabilities are served as MCP servers for other clients. No multi-agent yet.
 
 ---
 
@@ -50,7 +50,7 @@ uv run python scripts/test_agent.py                         # "Explain what you 
 uv run python scripts/test_agent.py "Review this design..."  # custom prompt
 ```
 
-Try the tool pipeline on this project (filesystem tools plus the tools of any MCP server in `MCP_CONFIG_PATH`; only reads, including requests the safety rules refuse):
+Try the tool pipeline on this project (local tools plus the tools of every MCP server discovered; only reads, including requests the safety rules refuse):
 
 ```bash
 uv run python scripts/test_tools.py
@@ -62,6 +62,14 @@ Run a request through the Agent Runtime (plan, approvals, tools, answer). The to
 uv run python scripts/run_request.py "explain how the ToolManager executes a tool"
 uv run python scripts/run_request.py "add a docstring to scripts/test_agent.py"   # asks before changing
 uv run python scripts/run_request.py --history default
+```
+
+Inspect MCP servers (declared in `mcp_servers.json` or `~/.config/ai-software-engineer/mcp.d/`), call their tools, or export the platform's own servers for Claude Desktop / Cursor:
+
+```bash
+uv run python scripts/mcp_servers.py servers
+uv run python scripts/mcp_servers.py call echo_echo '{"text": "hello"}'
+uv run python scripts/mcp_servers.py export
 ```
 
 Quality checks:
@@ -88,7 +96,9 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 ├───────────────────────────────┬──────────────────────────────┤
 │  tools/                       │  memory/  (Memory Engine)    │
 │   registry · manager ·        │  knowledge/                  │
-│   adapters (local, mcp)       │  planning/                   │
+│   adapters (local)            │  planning/                   │
+│  mcp/  discovery · registry · │                              │
+│   sessions · health · router  │                              │
 ├───────────────────────────────┤                              │
 │  capabilities/                │                              │
 │   filesystem                  │                              │
@@ -120,13 +130,14 @@ Dependencies point **inward**: agents depend on abstractions (`LLMProvider`, Lan
 | `app/providers/filesystem/` | The only code that touches the operating system's filesystem. |
 | `app/providers/terminal/` | The only code that starts operating-system processes. |
 | `app/providers/git/` | Talks to the git executable, through the terminal provider. |
-| `app/providers/mcp/` | MCP client side: `transport.py` (stdio, HTTP, SSE, WebSocket), `config.py` (the `mcpServers` file), `registry.py` (known servers), `client.py` (`connect` / `list_tools` / `execute_tool`). |
+| `app/mcp/` | MCP layer: discovery, registry, persistent sessions, health, routing, authentication, transports, tool adapters and sync; `servers/` serves the platform's capabilities over MCP. No SDK import. See [MCP Integration](#mcp-integration). |
+| `app/providers/mcp/` | The only home of the `mcp` SDK (constitution 1.4.0): `connector.py` (protocol sessions over stdio, streamable HTTP, SSE, WebSocket), `server.py` (serves tools as an MCP server), `config.py` (reads server files and the environment). |
 | `app/providers/embeddings/` | `EmbeddingProvider` abstraction + Ollama, OpenAI, Gemini; factory by `KNOWLEDGE_EMBEDDING_PROVIDER`; the shared `EmbeddingService` (batching, concurrency, normalisation) used by knowledge and memory. |
 | `app/providers/vectorstore/` | `VectorStore` abstraction + Chroma, Qdrant, in-memory; factory by `KNOWLEDGE_VECTOR_STORE`; the on-disk index. |
 | `app/providers/runtimestore/` | `ExecutionStore` abstraction + SQLite and in-process stores: the runtime's execution history. |
 | `app/providers/memorystore/` | `MemoryRepository` abstraction + SQLite (FTS5, WAL) and in-process repositories; the memory database. The only place that imports `sqlite3`. |
 | `app/services/` | Reserved for future cross-capability services. No LLM code. (Project detection lives in `capabilities/project/`.) |
-| `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local, MCP) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
+| `app/tools/` | Tool system: `interfaces.py` (contracts), `base.py` (`BaseTool`), `registry.py`, `manager.py`, `adapters/` (local; MCP tools are adapted by `app/mcp/tools.py`) and `local/echo.py` (demo tool). See [Tool system](#tool-system). |
 | `app/agents/` | One package per agent role. `base/` holds `BaseAgent` (system prompt + injected chat model) and the shared prompt; specialised agents extend it. |
 | `app/orchestration/` | LangGraph engine: `state.py` (graph state), `nodes.py` (node factories), `router.py` (conditional edges), `graph.py` (wiring + composition root). Planning lives in `app/planning/`. |
 | `app/memory/` | Memory Engine core: five memory types behind one interface, retriever, summarizers, compression, redaction, cache. Imports no capability, tool or concrete provider. See [Memory Engine](#memory-engine). |
@@ -161,7 +172,7 @@ user ──► graph.invoke / graph.stream({"messages": [HumanMessage]})
 
 - **Nothing outside `providers/llm/` imports a vendor SDK.** Enforced by `tests/unit/test_architecture.py`.
 - **Hosted vendor packages are optional extras** and are imported lazily, so an Ollama-only install never loads them.
-- **All tool calls go through `ToolManager`.** Local and MCP tools share the `ToolAdapter` interface, so callers cannot tell them apart. The tool system does not depend on LangGraph.
+- **All tool calls go through `ToolManager`.** Local and MCP tools share the `ToolAdapter` interface, so callers cannot tell them apart. The tool system knows no protocol: MCP adapters live in `app/mcp/`. The tool system does not depend on LangGraph.
 - **Services hold no LLM logic** and can be tested without a model.
 - **Only `app/providers/filesystem/` touches the OS filesystem** (`os`, `shutil`, `tempfile`...). Enforced by `tests/unit/test_architecture.py`.
 - **Only `app/providers/terminal/` starts processes** (`subprocess`, `asyncio.create_subprocess_*`): the agent never talks to the OS shell. Enforced by `tests/unit/test_architecture.py`.
@@ -258,7 +269,14 @@ All settings are environment variables (see [.env.example](.env.example)). Prece
 | `RUNTIME_REQUESTS_PER_MINUTE` / `RUNTIME_TOOL_CALLS_PER_MINUTE` | `30` / `120` | Rate limits per session / per execution; `0` = unlimited |
 | `RUNTIME_DENIED_TOOLS` | `[]` | Tools the runtime never calls, e.g. `["git_push"]` |
 | `RUNTIME_RECORD_CONVERSATION` | `true` | Record requests and answers in the session's conversation memory |
-| `MCP_CONFIG_PATH` | `mcp_servers.json` | A missing file means no MCP servers |
+| `MCP_ENABLED` | `true` | Connect to the MCP servers discovered |
+| `MCP_CONFIG_PATH` | `mcp_servers.json` | Project servers (`mcpServers` format); a missing file means none |
+| `MCP_CONFIG_DIR` | `~/.config/ai-software-engineer/mcp.d` | Personal servers, one JSON file per server (overrides the project file) |
+| `MCP_CONNECT_TIMEOUT` / `MCP_REQUEST_TIMEOUT` | `20` / `25` | Seconds to connect (handshake + tools) / per request; overridable per server (`connectTimeout`, `timeout`) |
+| `MCP_MAX_ATTEMPTS` / `MCP_RETRY_BACKOFF` | `2` / `0.5` | Attempts per operation, backoff doubled each time. `MCP_REQUEST_TIMEOUT * MCP_MAX_ATTEMPTS` (+ backoff) stays below `TOOL_TIMEOUT` (checked at startup) |
+| `MCP_HEARTBEAT_INTERVAL` | `30` | Seconds between pings of each server (reconnects unavailable ones); `0` = off |
+| `MCP_MAX_FAILURES` / `MCP_DEGRADED_LATENCY_MS` | `3` / `2000` | Consecutive failures before `unavailable`; average latency above which a server is `degraded` |
+| `MCP_MAX_RESULT_CHARS` / `MCP_MAX_TOOLS` | `20000` / `128` | Result size given back; tools used per server (`maxTools`) |
 
 ---
 
@@ -327,11 +345,11 @@ No code changes. The same graph, agent and prompts now run on Groq. To try a pro
           ▼                        ▼
  ┌──────────────────┐     ┌──────────────────┐
  │ LocalToolAdapter │     │  MCPToolAdapter  │
- │ validates input, │     │ forwards to the  │
- │ runs BaseTool    │     │ MCP client       │
+ │ validates input, │     │ (app/mcp/tools)  │
+ │ runs BaseTool    │     │ forwards to MCP  │
  └────────┬─────────┘     └────────┬─────────┘
           ▼                        ▼
-   BaseTool.execute()       MCPClient.execute_tool()
+   BaseTool.execute()       MCPManager.call() ─► router
    (in-process code)        ─► transport (stdio/HTTP/SSE/WS) ─► MCP server
           │                        │
           └──────────┬─────────────┘
@@ -346,7 +364,7 @@ No code changes. The same graph, agent and prompts now run on Groq. To try a pro
 | Registry | `tools/registry.py` | `register`, `unregister`, `get`, `list_specs`. Names are unique; agents never instantiate tools |
 | Manager | `tools/manager.py` | Runs a `ToolRequest` and always returns a `ToolResult`: unknown tool, invalid arguments, tool failure, timeout and crashes become error results the LLM can read. `execute_many` runs calls concurrently |
 | Local adapter | `tools/adapters/local.py` | Validates arguments against the tool's input model, then runs it |
-| MCP adapter | `tools/adapters/mcp.py` | Exposes an MCP tool as `<server>_<tool>` and forwards execution to the MCP client |
+| MCP adapter | `mcp/tools.py` | Exposes an MCP tool as `<server>_<tool>`, routes it through the MCP manager; `ToolRegistrySync` keeps the registry in sync with servers coming and going |
 
 **Adding tools** means adding a capability (see [Filesystem capability](#filesystem-capability)): its tools subclass `BaseTool`, receive their service through the constructor, and the capability is listed once in `build_capabilities()` in `app/container.py`. Nothing in the tool system changes.
 
@@ -546,13 +564,13 @@ Tools: `execute_command`, `run_tests`, `run_python`, `run_pytest`, `run_make`, `
 - **Clean environment.** Commands receive only `TERMINAL_INHERITED_ENV` from the host, so API keys and tokens in the agent's environment do not leak. Variables that change what runs (`PATH`, `LD_PRELOAD`, `GIT_*`...) cannot be set. `NO_COLOR`, `PAGER=cat` and `GIT_TERMINAL_PROMPT=0` keep commands non-interactive.
 - **Limits.** Timeout per command (max `TERMINAL_MAX_TIMEOUT`, below `TOOL_TIMEOUT`); output capped per stream, keeping the beginning and the end; cancellation and timeout kill child processes too.
 
-**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 15), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
+**Limits of the model.** These rules prevent mistakes and obvious misuse; they are not a sandbox. An allowed interpreter (`python3 -c ...`, `node -e ...`) or a project script (`make`, `npm run`) can do anything the user running the agent can. For untrusted work, run the agent in a container (Sprint 16), or trim `TERMINAL_ALLOWED_COMMANDS`, or set `TERMINAL_ENABLED=false`.
 
 ### Integration with the next sprints
 
 - **Git capability (Sprint 7)**: done. It reuses the same `TerminalProvider`, through `app/providers/git/`, with its own rules (see [Git capability](#git-capability)).
 - **Project understanding (Sprint 8)**: done. The engine only reads; the commands it deduces (`build.commands`, `tests.commands`) are what the tester will run through `run_tests` / `execute_command`.
-- **Planner (Sprint 9, done) and supervisor (Sprint 13)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
+- **Planner (Sprint 9, done) and supervisor (Sprint 14)**: they call tools through `ToolManager` like the agent does; per-agent tool allowlists will give the tester `run_tests` and the reviewer read-only tools, without changes here.
 - **MCP**: terminal tools are ordinary `BaseTool`s, so they can be exposed by the agent's own MCP server later, and a remote MCP terminal would sit next to them unchanged.
 
 ---
@@ -1350,16 +1368,302 @@ The future Supervisor and specialist agents are other handlers: `dispatcher.regi
 
 ---
 
-## MCP strategy
+## MCP Integration
 
-MCP is the **main way to add capabilities**. Built-in local tools cover only the essentials needed to work offline.
+The Model Context Protocol is the platform's standard way to use external tools and services. The MCP layer discovers servers, connects to them, keeps their sessions healthy, and puts their tools in the tool system. The runtime, the planner and future agents then use them through `ToolManager`, exactly like local tools, with no change to their code. In the other direction, the platform's own capabilities are served as MCP servers for other clients.
 
-- **Client first.** The agent is an MCP *client*. Servers are configured in `mcp_servers.json`, using the same `mcpServers` format as Claude Desktop, Claude Code and Cursor, so existing server definitions can be copied in. See [mcp_servers.example.json](mcp_servers.example.json).
-- **Transports.** `stdio` (inferred when `command` is set), `streamable_http` (inferred when `url` is set), `sse` and `websocket` (set explicitly). Each is a model in `transport.py` with `to_connection()`; adding one does not touch the client.
-- **Client.** `SessionMCPClient` implements `connect()` (discover the tools of every enabled server), `list_tools()` and `execute_tool()`, opening one MCP session per operation. An unreachable server is logged and skipped (`failed_servers`); the others keep working. Tested against a real stdio MCP server (`tests/fixtures/echo_mcp_server.py`).
-- **Uniform tools.** `load_mcp_tools()` wraps each discovered tool in an `MCPToolAdapter` named `<server>_<tool>`, registered next to local tools. Callers cannot tell MCP tools from local ones.
-- **Per-server control.** Each server can be turned off with `"enabled": false`. Later sprints add per-agent tool allowlists, so for example the reviewer gets read-only tools.
-- **Server mode (later).** The agent's own services can be exposed as an MCP server so other clients can use them.
+It was built with the Spec Kit workflow, and the specification, diagrams and constitution amendment 1.4.0 were approved before any code was written. Everything is in [specs/007-mcp-integration/](specs/007-mcp-integration/):
+
+- spec, plan, research, data model, contracts and tasks;
+- 9 diagrams plus the as-is graph;
+- the Graphify validation before and after implementation ([validation report](specs/007-mcp-integration/graphify/validation.md)). It found and removed a dependency cycle between the tool system and the old MCP client.
+
+### MCP architecture
+
+```mermaid
+flowchart TD
+    subgraph consumers["Consumers (unchanged)"]
+        rt["Agent Runtime / Planner / future Supervisor and agents"]
+        tm["ToolManager + ToolRegistry (app/tools)"]
+        rt --> tm
+    end
+    subgraph mcp["app/mcp (MCP layer, no SDK)"]
+        sync["ToolRegistrySync<br/>(event subscriber)"]
+        adapter["MCPToolAdapter"]
+        mgr["MCPManager"]
+        disc["Discovery<br/>platform · file · folder"]
+        reg["MCPRegistry<br/>servers · tools · versions · health"]
+        router["MCPRouter"]
+        client["MCPServerClient<br/>timeouts · retries · versions"]
+        sess["MCPSession<br/>open · close · reconnect · heartbeat"]
+        health["HealthMonitor<br/>ping · latency · availability"]
+        auth["Authenticator<br/>none · api_key · oauth (declared)"]
+        tr["Transport abstraction<br/>stdio · http/sse · websocket"]
+        ser["Serializer"]
+        bus["EventBus (app/utils/events.py)"]
+    end
+    subgraph provider["app/providers/mcp (only home of the mcp SDK)"]
+        conn["Connector → ProtocolSession"]
+        srvbridge["ToolServer bridge"]
+        cfg["config reader"]
+    end
+    tm --> adapter
+    adapter --> router
+    sync --> tm
+    mgr --> disc --> cfg
+    mgr --> reg
+    mgr --> router --> client --> sess
+    client --> ser
+    mgr --> health --> client
+    sess --> auth
+    sess --> tr
+    sess --> conn
+    mgr --> bus --> sync
+    conn --> ext["External MCP servers<br/>(processes, HTTP, WebSocket)"]
+    subgraph servers["app/mcp/servers (platform servers)"]
+        ps["filesystem · git · terminal · knowledge · memory"]
+    end
+    ps --> srvbridge
+    ps -. reuse tools via .-> container["app/container.py build_components"]
+    extclient["Claude Desktop / Cursor"] --> ps
+```
+
+- **Two layers.** `app/mcp/` holds the logic and imports no SDK. `app/providers/mcp/` is the only place that imports the `mcp` SDK (constitution 1.4.0): protocol sessions over every transport, the server processes started for stdio servers, the bridge that serves tools, and the reading of server files and of the environment. Architecture tests and Graphify rules enforce it, and also check that the tool system, the runtime and the engines never depend on MCP.
+- **Event driven.** `MCPManager` publishes `ServerDiscovered`, `ServerConnected`, `ServerConnectionFailed`, `ServerDisconnected`, `ServerUpdated` (new version), `ServerRemoved`, `ToolsChanged` and `ServerHealthChanged` on the shared event bus (`app/utils/events.py`, also used by the runtime). `ToolRegistrySync` subscribes and keeps the `ToolRegistry` in sync. The manager never writes into the tool system.
+
+| Component | File | Responsibility |
+|---|---|---|
+| Manager | `mcp/manager.py` | start, stop, refresh, add/remove servers, servers, tools, call, ping, heartbeat |
+| Registry | `mcp/registry.py` | servers, versions, capabilities, tools by qualified name (`<server>_<tool>`), conflicts |
+| Discovery | `mcp/discovery.py` | sources, validation, merge by precedence |
+| Session | `mcp/session.py` | one persistent session per server: open, close, reconnect |
+| Client | `mcp/client.py` | one server: version check, paginated tool discovery, calls with timeouts and safe retries, ping |
+| Router | `mcp/router.py` | qualified tool name → server client |
+| Health | `mcp/health.py` | latency, availability, status; retry policy; heartbeat |
+| Authentication | `mcp/authentication.py` | pluggable schemes; no literal secret |
+| Transports | `mcp/transport.py`, `mcp/transports/` | the abstraction; stdio, HTTP (streamable, SSE), WebSocket |
+| Serializer | `mcp/serializer.py` | JSON arguments; results as text (images, resources described) |
+| Tools | `mcp/tools.py` | `MCPToolAdapter`, `ToolRegistrySync` |
+| Platform servers | `mcp/servers/` | filesystem, git, terminal, knowledge, memory served over MCP |
+
+### Discovery process
+
+```mermaid
+flowchart TD
+    A["start() / refresh()"] --> B["PlatformServersSource<br/>scan app.mcp.servers packages (DEFINITION)"]
+    A --> C["ConfigFileSource<br/>MCP_CONFIG_PATH (mcpServers)"]
+    A --> E["DirectorySource<br/>MCP_CONFIG_DIR/*.json (one server per file)"]
+    B & C & E --> F["parse + validate<br/>transport, auth (no literal secret), names"]
+    F --> G["merge by name<br/>folder > file > platform · conflicts warned"]
+    G --> H{"compare with the registry<br/>(fingerprint)"}
+    H -->|new| I["register · ServerDiscovered"]
+    H -->|changed| J["close + reopen"]
+    H -->|removed| K["close · unregister · ServerRemoved"]
+    H -->|same| L["keep"]
+    I & J --> M{"role"}
+    M -->|"exposed (platform server)"| N["status exposed (never connected here)"]
+    M -->|disabled| O["status disabled"]
+    M -->|connect| P["open session (concurrently)"]
+    P --> Q["initialize → name, version, protocol, capabilities"]
+    Q --> R{"minVersion met?"}
+    R -->|no| S["unavailable: IncompatibleServer"]
+    R -->|yes| T["list tools (pagination, maxTools)<br/>qualified names, read-only (trusted hints)"]
+    T --> U["ServerConnected · ToolsChanged → ToolRegistrySync"]
+    V["notifications/tools/list_changed"] --> T
+```
+
+No server is written in the code. Three sources are read at start and on `refresh()`, by increasing precedence:
+
+1. **the platform's servers**: every package of `app/mcp/servers/` declaring a `DEFINITION`. They are *exposed* (listed and exportable) but never connected by the platform itself, because their tools are already local;
+2. **the project file** `mcp_servers.json` (`MCP_CONFIG_PATH`), in the `mcpServers` format of Claude Desktop and Cursor;
+3. **the personal folder** `~/.config/ai-software-engineer/mcp.d/` (`MCP_CONFIG_DIR`), one JSON file per server (the file name is the server name).
+
+Servers added by code (`manager.add_server`) override them all. A conflict is reported with both origins. `refresh()` connects new servers, reconnects changed ones (the configuration fingerprint changed) and closes removed ones.
+
+Each server's tools are listed through every page, up to `maxTools`. They are listed again when the server sends `notifications/tools/list_changed`, and after a reconnection; a new version publishes `ServerUpdated`. A server below its `minVersion` is not used.
+
+```json
+{"mcpServers": {
+  "docs": {"url": "https://docs.example.com/mcp", "auth": {"type": "api_key", "env": "DOCS_TOKEN"},
+           "capability": "knowledge", "minVersion": "1.2", "trustReadOnlyHints": true, "timeout": 20},
+  "fs":   {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}
+}}
+```
+
+`"capability"` says which platform capability a server extends (default `mcp`). The runtime offers its tools to the tasks that need that capability, so the planner needs no change to use them.
+
+### Transport abstraction
+
+```mermaid
+classDiagram
+    class Transport {
+        <<abstraction>>
+        +type: str
+        +endpoint(credentials) Endpoint
+        +describe() str
+    }
+    class StdioTransport {
+        command
+        args
+        env: secrets as VAR references only
+        cwd
+    }
+    class HttpTransport {
+        type: streamable_http | sse
+        url
+        headers: secrets as VAR references only
+    }
+    class WebSocketTransport {
+        url
+        headers
+    }
+    class Credentials {
+        headers
+        env
+        __repr__ masked
+    }
+    class Endpoint {
+        <<provider record>>
+        transport, command, args, env, cwd, url, headers
+    }
+    class Connector {
+        <<provider>>
+        +open(endpoint, on_notification) ProtocolSession
+    }
+    class SdkConnector {
+        stdio_client · streamablehttp_client · sse_client · websocket_client
+    }
+    Transport <|-- StdioTransport
+    Transport <|-- HttpTransport
+    Transport <|-- WebSocketTransport
+    Transport ..> Credentials : applies
+    Transport ..> Endpoint : builds
+    Connector <|-- SdkConnector
+    Connector ..> Endpoint : opens
+```
+
+| Transport | Declared with | Notes |
+|---|---|---|
+| `stdio` | `command`, `args`, `env`, `cwd` | the server is a local process; it receives a minimal safe environment plus its declared variables, never the platform's |
+| `streamable_http` | `url` (`http(s)://`), `headers` | the MCP standard for remote servers |
+| `sse` | `"transport": "sse"` | kept for older servers |
+| `websocket` | `url` (`ws(s)://`), `headers` | outside the MCP specification (the SDK deprecates it); supported with headers for authentication |
+
+The session, client and manager depend only on the `Transport` abstraction: `endpoint(credentials)` and `describe()`. A new transport is one class registered with `register_transport`.
+
+### Session lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> discovered
+    discovered --> disabled: enabled false
+    discovered --> exposed: platform server
+    discovered --> connecting: open()
+    connecting --> ready: initialize + tools listed
+    connecting --> unavailable: timeout / refused / auth / version
+    ready --> degraded: slow (latency EWMA) or last request failed
+    degraded --> ready: healthy again
+    ready --> unavailable: MCP_MAX_FAILURES consecutive failures / process exited
+    degraded --> unavailable: failures
+    unavailable --> connecting: backoff elapsed (heartbeat) or next call
+    ready --> closed: close() / removed
+    degraded --> closed
+    unavailable --> closed
+    connecting --> closed
+    closed --> [*]
+    note right of ready
+        heartbeat: ping every MCP_HEARTBEAT_INTERVAL
+        latency + availability recorded
+    end note
+```
+
+- **Persistent sessions**: one per server, held open by a background task (the SDK requires its context to be opened and closed in one task). Requests from any task share it.
+- **Timeouts**: `MCP_CONNECT_TIMEOUT` for the handshake and tool discovery; `MCP_REQUEST_TIMEOUT` per request.
+- **Heartbeat**: every `MCP_HEARTBEAT_INTERVAL` seconds each ready server is pinged. Its latency (last value and average) and availability (successes over the last 50 operations) are recorded. An unavailable server is retried at each beat.
+- **Status**:
+  - `ready`;
+  - `degraded`: slow, or the last request failed;
+  - `unavailable`: `MCP_MAX_FAILURES` failures in a row, or the process exited;
+  - `closed`, `disabled`, `exposed`.
+- **Retries** (exponential backoff with jitter):
+  - connections, tool lists and pings are always retried;
+  - a tool call is retried only when it **cannot have run twice**: the request was never sent, or the tool is read-only;
+  - a write that timed out is never repeated, and an error answered by the tool is never retried.
+- **Notifications**: a server's notifications (tool list changed) are handled outside the SDK's receive loop, so reacting to them, which means sending requests, never blocks the session.
+
+### Request routing
+
+```mermaid
+flowchart TD
+    U["Developer request"] --> RT["Agent Runtime"]
+    RT --> PL["Planner → WorkPlan (tasks need capabilities)"]
+    PL --> TL["Tool loop: tools of the task's capabilities<br/>(MCP tools grouped by their server's 'capability')"]
+    TL --> TM["ToolManager.execute (timeout TOOL_TIMEOUT)"]
+    TM --> AD["MCPToolAdapter(qualified name)"]
+    AD --> RO["MCPRouter: qualified name → server + tool"]
+    RO --> ST{"server status"}
+    ST -->|ready / degraded| CL["MCPServerClient.call"]
+    ST -->|unavailable, backoff elapsed| RC["reconnect, then call"]
+    ST -->|unavailable, waiting| ER["readable error: unavailable, retry in N s"]
+    CL --> TO["request timeout"]
+    TO --> SV["MCP server → tool"]
+    SV --> RS{"result"}
+    RS -->|isError| TE["ToolCallError (no retry)"]
+    RS -->|ok| SE["serializer → text"]
+    TO -->|failed before sending, or read-only tool| RP["RetryPolicy: backoff, bounded attempts"]
+    RP --> CL
+    SE --> TM
+    TE --> TM
+    ER --> TM
+    TM --> R["ToolResult → model → task output → response"]
+```
+
+### Security model
+
+- **Secrets only from the environment.**
+  - An `Authorization`, `*-Api-Key`, `*token*` header or a `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*` environment entry written literally in a server file is refused, with a message: use `${VAR}` or an `auth` block.
+  - References are expanded at connect time from the environment, by the provider.
+  - Credentials never appear in logs, events, `servers()` views or the CLI; endpoints print header names only.
+- **Authentication** (pluggable, `register_authenticator`):
+  - `none` for local servers;
+  - `api_key`: a token from an environment variable, sent as a header over HTTP or WebSocket, or given as an environment variable to a stdio server;
+  - `oauth`: declared, reported as not available yet.
+- **MCP tools count as modifying.** A tool is read-only only if its server is trusted (`"trustReadOnlyHints": true`) and the tool says so (`readOnlyHint`). Otherwise the runtime offers it only to tasks the developer approved.
+- **No hijacking.** A local tool keeps its name when an MCP tool has the same qualified name: the MCP tool is skipped, with a warning.
+- **The platform's servers apply the capabilities' own rules.** The workspace, secrets, command whitelists and `GIT_ALLOW_PUSH` come from the same settings, because they serve the very same tools.
+- **Not a sandbox.** An MCP server is a program you chose to run or reach. Declare only servers you trust.
+
+### The platform's servers
+
+```bash
+python -m app.mcp.servers                         # list them
+python -m app.mcp.servers.filesystem              # stdio (for Claude Desktop, Cursor)
+python -m app.mcp.servers.git --http --port 8765  # streamable HTTP at /mcp, WebSocket at /mcp/ws
+uv run python scripts/mcp_servers.py export       # the mcpServers snippet to paste in another client
+```
+
+| Server | Tools (read-only hints from each tool's `read_only` flag) |
+|---|---|
+| `platform-filesystem` | list_files ✓, read_file ✓, write_file, create_file, delete_file |
+| `platform-git` | git_status ✓, git_diff ✓, git_log ✓, git_show ✓, git_remote ✓, branches, commits… (git_push only with `GIT_ALLOW_PUSH`) |
+| `platform-terminal` | run_tests ✓, run_pytest ✓, execute_command and the other whitelisted commands |
+| `platform-knowledge` | index_project ✓, search_knowledge ✓, retrieve_context ✓, rebuild_index ✓ |
+| `platform-memory` | remember ✓, recall ✓, summarize_memory ✓, forget |
+
+Point a server at a project with `"env": {"FS_WORKSPACE_ROOT": "/path/to/project"}` in the client's configuration.
+
+### Extension strategy
+
+| To add | Write | Register |
+|---|---|---|
+| a server | a JSON file in `mcp.d/` (or an entry in `mcp_servers.json`) | nothing: `refresh()` or the next start |
+| a transport | a `Transport` class (`endpoint`, `describe`) | `@register_transport` |
+| an authentication scheme (OAuth, enterprise SSO) | an `Authenticator` | `register_authenticator(...)` |
+| a discovery source (a registry service, a team catalog) | a `DiscoverySource` (`discover()`) | `build_mcp_manager(sources=[...])` |
+| a platform server | a package in `app/mcp/servers/` with a `DEFINITION` and a `__main__` | nothing: found by scanning |
+| an observer (metrics, UI) | an async function | `manager.events.subscribe(MCPEvent, ...)` |
+
+Future agents need nothing new: they receive `ToolManager`, where MCP tools already are.
 
 ---
 
@@ -1368,8 +1672,8 @@ MCP is the **main way to add capabilities**. Built-in local tools cover only the
 The graph is designed so that going from one agent to several only adds nodes; existing code does not change.
 
 1. **Single agent with a runtime (Sprints 1–12).** One agent node (`BaseAgent` from `agents/base/`) for chat. Since Sprint 12, the Agent Runtime runs requests end to end: plan, approvals, and a tool loop over `ToolManager` for each task.
-2. **Supervisor (Sprint 13).** A Supervisor task handler plugs into the runtime: it reviews and revises the plan, routes each task to the right agent, and decides on retries. The runtime keeps the approvals, the history and the events.
-3. **Supervisor and specialists (Sprint 14+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
+2. **Supervisor (Sprint 14).** A Supervisor task handler plugs into the runtime: it reviews and revises the plan, routes each task to the right agent, and decides on retries. The runtime keeps the approvals, the history and the events.
+3. **Supervisor and specialists (Sprint 15+).** Each specialist gets context from the Knowledge Engine and the Memory Engine. Every specialist receives the same Project Model. The supervisor routes work to the architect, coder, tester and reviewer. Each runs as its own subgraph with its own prompt, provider or model and tool set. Agents communicate only through the shared graph state (`app/orchestration/state.py`); each reply is tagged with the agent's name.
 4. **Review loops.** Tester and reviewer findings send work back to the coder, with a limit on iterations and human-in-the-loop interrupts before destructive actions.
 
 ---
@@ -1391,9 +1695,10 @@ The graph is designed so that going from one agent to several only adds nodes; e
 | **10** ✅ | Knowledge Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.1.0): embedding abstraction (Ollama, OpenAI, Gemini), vector store abstraction (Chroma, Qdrant, memory), loaders, structure-aware chunker, incremental indexer, hybrid retrieval with rank fusion, filters, ranking, cited context, 4 tools |
 | **11** ✅ | Memory Engine (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.2.0): five memory types behind one interface, SQLite + FTS5 storage, semantic recall on the shared embedding service, explained ranking, expiration, supersession, secret redaction, rolling compression with LLM/extractive summaries, agent context, 4 tools |
 | **12** ✅ | Agent Runtime (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.3.0): state machine, immutable execution context, memory and knowledge context sources, planner plan source, scheduler, dispatcher, LLM tool loop over `ToolManager`, approvals and questions with resume, read-only enforcement, events, hooks, middleware (logging, metrics, tracing, authorization, rate limiting), SQLite history, cancellation, CLI |
-| **13** | Supervisor: a task handler that reviews and revises plans and routes tasks to agents, with retries |
-| **14** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model, the Knowledge Engine and the Memory Engine |
-| **15** | Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
+| **13** ✅ | MCP Integration (Spec Kit spec + Graphify-validated design, approved before coding; constitution 1.4.0): discovery (platform servers, project file, personal folder), registry, persistent sessions with heartbeat and reconnection, health (latency, availability), router with safe retries, pluggable authentication (API key; OAuth declared), stdio/HTTP/SSE/WebSocket transports, event-driven tool sync, the platform's capabilities as MCP servers, CLI |
+| **14** | Supervisor: a task handler that reviews and revises plans and routes tasks to agents, with retries |
+| **15** | Multi-agent: architect, coder, tester and reviewer subgraphs under the supervisor, fed by the Project Model, the Knowledge Engine and the Memory Engine |
+| **16** | OAuth for MCP servers, Git history and external documentation as knowledge sources, evaluation harness, Docker packaging, observability |
 
 ---
 
@@ -1401,7 +1706,7 @@ The graph is designed so that going from one agent to several only adds nodes; e
 
 ```
 app/          application package (see Architecture)
-tests/        pytest suite: unit/, integration/ (real MCP server), fixtures/
+tests/        pytest suite: unit/ (including real MCP servers over stdio, HTTP and WebSocket), fixtures/
 specs/        Spec Kit feature specs (spec, plan, diagrams, tasks, Graphify validation)
 scripts/      developer and maintenance scripts
 docs/         design notes and ADRs

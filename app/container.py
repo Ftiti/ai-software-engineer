@@ -40,11 +40,25 @@ from app.capabilities.project.runtime import WorkspaceProjectIdentifier
 from app.capabilities.terminal import build_terminal_capability, build_terminal_service
 from app.config import Settings, get_settings
 from app.knowledge import KnowledgeEngine
+from app.mcp import (
+    AuthenticationLayer,
+    ConfigFileSource,
+    DirectorySource,
+    DiscoverySource,
+    HealthTracker,
+    MCPManager,
+    MCPServerClient,
+    MCPSession,
+    PlatformServersSource,
+    RetryPolicy,
+    ServerSpec,
+    ToolRegistrySync,
+)
 from app.memory import MemoryEngine
 from app.orchestration import AgentGraph, build_graph
 from app.planning import Planner
 from app.providers.llm import LLMProvider, create_llm_provider
-from app.providers.mcp import MCPClient, MCPServerRegistry, SessionMCPClient
+from app.providers.mcp import Connector, Notify, SdkConnector, environment_variable
 from app.providers.runtimestore import lazy_execution_store
 from app.providers.terminal import LocalTerminalProvider
 from app.runtime import (
@@ -66,7 +80,7 @@ from app.runtime import (
     TracingMiddleware,
 )
 from app.tools import BaseTool, ToolManager, ToolRegistry, ToolSpec
-from app.tools.adapters import LocalToolAdapter, load_mcp_tools
+from app.tools.adapters import LocalToolAdapter
 
 
 def build_agent(settings: Settings | None = None, provider: LLMProvider | None = None) -> BaseAgent:
@@ -144,25 +158,79 @@ def build_local_tools(settings: Settings) -> list[BaseTool[Any]]:
     return [tool for capability in build_capabilities(settings) for tool in capability.tools]
 
 
+def build_mcp_manager(
+    settings: Settings | None = None,
+    *,
+    connector: Connector | None = None,
+    sources: list[DiscoverySource] | None = None,
+    lookup: Callable[[str], str | None] | None = None,
+) -> MCPManager:
+    """The MCP layer: servers discovered from the platform's packages, the project file and the personal
+    folder; one persistent session per server through the SDK connector; secrets from the environment.
+
+    ``connector``, ``sources`` and ``lookup`` override the defaults (tests).
+    """
+    settings = settings or get_settings()
+    auth = AuthenticationLayer(lookup or environment_variable)
+    connector = connector or SdkConnector()
+
+    def client(spec: ServerSpec, notify: Notify) -> MCPServerClient:
+        session = MCPSession(
+            spec,
+            connector,
+            auth,
+            connect_timeout=spec.connect_timeout or settings.mcp_connect_timeout,
+            on_notification=notify,
+        )
+        return MCPServerClient(
+            spec,
+            session,
+            request_timeout=spec.request_timeout or settings.mcp_request_timeout,
+            retry=RetryPolicy(
+                max_attempts=spec.max_attempts or settings.mcp_max_attempts,
+                base_delay=settings.mcp_retry_backoff,
+            ),
+            tracker=HealthTracker(
+                degraded_latency_ms=settings.mcp_degraded_latency_ms, max_failures=settings.mcp_max_failures
+            ),
+            max_tools=spec.max_tools or settings.mcp_max_tools,
+            max_result_chars=settings.mcp_max_result_chars,
+        )
+
+    default_sources: list[DiscoverySource] = [
+        PlatformServersSource(),
+        ConfigFileSource(settings.mcp_config_path),
+        DirectorySource(settings.mcp_config_dir),
+    ]
+    return MCPManager(
+        default_sources if sources is None else sources,
+        client,
+        heartbeat_interval=settings.mcp_heartbeat_interval,
+    )
+
+
 async def build_tool_manager(
     settings: Settings | None = None,
     *,
     local_tools: list[BaseTool[Any]] | None = None,
-    mcp_client: MCPClient | None = None,
+    mcp_manager: MCPManager | None = None,
 ) -> ToolManager:
     """Create the tool manager with local tools and the tools of every reachable MCP server.
 
-    ``local_tools`` and ``mcp_client`` override the defaults (used by tests and scripts).
+    MCP tools are kept in sync by events (servers added, removed, reconnected); ``close()`` closes the
+    MCP sessions. ``local_tools`` and ``mcp_manager`` override the defaults (tests and scripts).
     """
     settings = settings or get_settings()
     tools = build_local_tools(settings) if local_tools is None else local_tools
     registry = ToolRegistry(LocalToolAdapter(tool) for tool in tools)
-
-    client = mcp_client or SessionMCPClient(MCPServerRegistry.from_settings(settings))
-    for adapter in await load_mcp_tools(client):
-        registry.register(adapter)
-
-    return ToolManager(registry, timeout=settings.tool_timeout)
+    manager = ToolManager(registry, timeout=settings.tool_timeout)
+    if mcp_manager is None and settings.mcp_enabled:
+        mcp_manager = build_mcp_manager(settings)
+    if mcp_manager is not None:
+        await mcp_manager.start()
+        ToolRegistrySync(mcp_manager, registry).attach()
+        manager.on_close(mcp_manager.stop)
+    return manager
 
 
 async def build_runtime(
@@ -170,25 +238,36 @@ async def build_runtime(
     *,
     llm: LLMProvider | None = None,
     tool_manager: ToolManager | None = None,
-    mcp_client: MCPClient | None = None,
+    mcp_manager: MCPManager | None = None,
 ) -> AgentRuntime:
     """The agent runtime wired to the platform: the planner as plan source, memory and knowledge as
     context sources, the tool loop over the tool manager, the LLM response writer, the middleware chain
     and the execution history (opened on first use).
 
-    ``tool_manager`` and ``mcp_client`` override the defaults (tests and scripts).
+    MCP tools join the catalog under the capability their server extends (``"capability"`` in its
+    configuration; ``mcp`` by default), and follow servers coming and going.
+
+    ``tool_manager`` and ``mcp_manager`` override the defaults (tests and scripts).
     """
     settings = settings or get_settings()
     llm = llm or create_llm_provider(settings)
     built = build_components(settings, llm=llm)
     assert built.planner is not None and built.project is not None and built.files is not None
+    if tool_manager is None and mcp_manager is None and settings.mcp_enabled:
+        mcp_manager = build_mcp_manager(settings)
     tools = tool_manager or await build_tool_manager(
-        settings, local_tools=[t for c in built.capabilities for t in c.tools], mcp_client=mcp_client
+        settings,
+        local_tools=[t for c in built.capabilities for t in c.tools],
+        mcp_manager=mcp_manager,
     )
-    catalog = {c.name: [t.name for t in c.tools] for c in built.capabilities}
-    local = {name for names in catalog.values() for name in names}
-    if mcp_tools := [spec.name for spec in tools.list_tools() if spec.name not in local]:
-        catalog["mcp"] = mcp_tools
+    local_catalog = {c.name: [t.name for t in c.tools] for c in built.capabilities}
+
+    def catalog() -> dict[str, list[str]]:
+        merged = {name: list(names) for name, names in local_catalog.items()}
+        for capability, names in (mcp_manager.capabilities() if mcp_manager else {}).items():
+            merged.setdefault(capability, []).extend(names)
+        return merged
+
     policy = AuthorizationPolicy(denied_tools=frozenset(settings.runtime_denied_tools))
     dispatcher = Dispatcher(
         PlannerPlanSource(built.planner),
@@ -234,6 +313,7 @@ async def build_runtime(
         max_request_chars=settings.runtime_max_request_chars,
         output_chars=settings.runtime_tool_output_chars,
     )
+    runtime.on_close(tools.close)
     if built.memory is not None and settings.runtime_record_conversation:
         recorder = MemoryRecorder(built.memory)
         recorder.subscribe(runtime.events)

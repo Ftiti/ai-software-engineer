@@ -325,8 +325,19 @@ class Settings(BaseSettings):
     runtime_denied_tools: list[str] = Field(default_factory=list)  # never callable by the runtime
     runtime_record_conversation: bool = True  # request and response into conversation memory
 
-    # MCP
+    # MCP: external servers discovered from the project file and a personal folder (one file per server).
+    mcp_enabled: bool = True
     mcp_config_path: Path = Path("mcp_servers.json")
+    mcp_config_dir: Path = Path("~/.config/ai-software-engineer/mcp.d")
+    mcp_connect_timeout: float = Field(default=20.0, gt=0)  # connect + initialize + list tools
+    mcp_request_timeout: float = Field(default=25.0, gt=0)  # per request, overridable per server
+    mcp_max_attempts: int = Field(default=2, ge=1)  # 1 = no retry; tool calls are retried only when safe
+    mcp_retry_backoff: float = Field(default=0.5, ge=0)  # seconds, doubled at each attempt
+    mcp_heartbeat_interval: float = Field(default=30.0, ge=0)  # seconds between pings; 0 = off
+    mcp_max_failures: int = Field(default=3, ge=1)  # consecutive failures before "unavailable"
+    mcp_degraded_latency_ms: int = Field(default=2000, gt=0)
+    mcp_max_result_chars: int = Field(default=20000, ge=200)
+    mcp_max_tools: int = Field(default=128, ge=1)  # per server
 
     @model_validator(mode="after")
     def _check_timeouts(self) -> "Settings":
@@ -360,6 +371,13 @@ class Settings(BaseSettings):
         if self.tool_timeout is not None and self.runtime_task_timeout < self.tool_timeout:
             # A task makes tool calls: it must be able to wait for at least one of them.
             raise ValueError("RUNTIME_TASK_TIMEOUT must not be lower than TOOL_TIMEOUT")
+        if self.tool_timeout is not None:
+            backoff = sum(self.mcp_retry_backoff * 2**i for i in range(self.mcp_max_attempts - 1))
+            if self.mcp_request_timeout * self.mcp_max_attempts + backoff >= self.tool_timeout:
+                # Otherwise the tool manager would cancel an MCP call before its last attempt.
+                raise ValueError(
+                    "MCP_REQUEST_TIMEOUT * MCP_MAX_ATTEMPTS (+ backoff) must be lower than TOOL_TIMEOUT"
+                )
         if self.knowledge_chunk_overlap >= self.knowledge_chunk_size:
             raise ValueError("KNOWLEDGE_CHUNK_OVERLAP must be lower than KNOWLEDGE_CHUNK_SIZE")
         return self

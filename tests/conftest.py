@@ -33,13 +33,18 @@ _CONFIG_PREFIXES = (
 
 
 @pytest.fixture(autouse=True)
-def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the developer's real configuration (environment variables and the settings cache)."""
+def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Hide the developer's real configuration (environment variables, the settings cache and their MCP
+    servers): tests never reach the developer's MCP files, and no heartbeat runs in the background."""
     import os
 
     for var in list(os.environ):
         if var.startswith(_CONFIG_PREFIXES):
             monkeypatch.delenv(var)
+    no_mcp = tmp_path_factory.getbasetemp() / "no-mcp"
+    monkeypatch.setenv("MCP_CONFIG_PATH", str(no_mcp / "mcp_servers.json"))
+    monkeypatch.setenv("MCP_CONFIG_DIR", str(no_mcp / "mcp.d"))
+    monkeypatch.setenv("MCP_HEARTBEAT_INTERVAL", "0")
     get_settings.cache_clear()
 
 

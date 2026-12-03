@@ -5,8 +5,18 @@
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
       "enabled": false
     },
-    "remote-example": {
-      "url": "http://localhost:8000/mcp",
+    "docs": {
+      "url": "https://docs.example.com/mcp",
+      "auth": {"type": "api_key", "env": "DOCS_TOKEN"},
+      "capability": "knowledge",
+      "minVersion": "1.2",
+      "trustReadOnlyHints": true,
+      "timeout": 20,
+      "enabled": false
+    },
+    "realtime": {
+      "url": "ws://localhost:8765/mcp",
+      "headers": {"X-Client": "ai-software-engineer"},
       "enabled": false
     }
   }

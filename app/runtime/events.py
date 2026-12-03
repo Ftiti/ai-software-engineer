@@ -5,7 +5,6 @@ conversation recorder, the CLI and, later, metrics export or a web UI subscribe 
 in order; an exception in one is logged and ignored, never fatal to the execution.
 """
 
-import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -13,8 +12,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.runtime.state import RuntimeState
-
-logger = logging.getLogger(__name__)
+from app.utils.events import EventBus as SharedEventBus
 
 
 class RuntimeEvent(BaseModel):
@@ -146,27 +144,5 @@ def event_from(type_name: str, data: dict[str, Any]) -> RuntimeEvent:
 Subscriber = Callable[[RuntimeEvent], Awaitable[None]]
 
 
-class EventBus:
-    def __init__(self) -> None:
-        self._subscribers: list[tuple[type[RuntimeEvent], Subscriber]] = []
-
-    def subscribe(self, event_type: type[RuntimeEvent], subscriber: Subscriber) -> Callable[[], None]:
-        """Receive events of ``event_type`` and its subclasses (``RuntimeEvent`` = every event).
-        Returns a function that unsubscribes."""
-        entry = (event_type, subscriber)
-        self._subscribers.append(entry)
-
-        def unsubscribe() -> None:
-            if entry in self._subscribers:
-                self._subscribers.remove(entry)
-
-        return unsubscribe
-
-    async def publish(self, event: RuntimeEvent) -> None:
-        for event_type, subscriber in list(self._subscribers):
-            if not isinstance(event, event_type):
-                continue
-            try:
-                await subscriber(event)
-            except Exception:  # a subscriber never breaks an execution
-                logger.exception("Event subscriber %r failed on %s", subscriber, event.type)
+class EventBus(SharedEventBus[RuntimeEvent]):
+    """The runtime's bus: the shared :class:`app.utils.events.EventBus` for :class:`RuntimeEvent`."""

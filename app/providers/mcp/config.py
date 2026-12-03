@@ -1,33 +1,59 @@
-"""Loading of the MCP servers file.
+"""Reads MCP server files and the environment (the only OS access of the MCP layer).
 
-The format follows the ``mcpServers`` convention used by Claude Desktop, Claude Code and
-Cursor, so existing server definitions can be reused as-is::
-
-    {
-      "mcpServers": {
-        "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]},
-        "docs": {"url": "http://localhost:8000/mcp", "headers": {"Authorization": "Bearer ..."}}
-      }
-    }
-
-Transports are described in :mod:`app.providers.mcp.transport`.
+``mcp_servers.json`` (project) and ``mcp.d/*.json`` (one server per file) are returned as raw JSON with a
+fingerprint; validation and merging belong to the MCP layer's discovery.
 """
 
+import hashlib
+import json
+import os
+from dataclasses import dataclass
 from pathlib import Path
-
-from pydantic import BaseModel, ConfigDict, Field
-
-from app.providers.mcp.transport import MCPServerConfig
+from typing import Any
 
 
-class MCPConfig(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+class ConfigFileError(Exception):
+    """A server file exists but cannot be read or is not valid JSON."""
 
-    servers: dict[str, MCPServerConfig] = Field(default_factory=dict, alias="mcpServers")
 
-    @classmethod
-    def load(cls, path: Path) -> "MCPConfig":
-        """Load from a JSON file. A missing file yields an empty configuration."""
-        if not path.is_file():
-            return cls()
-        return cls.model_validate_json(path.read_bytes())
+@dataclass(frozen=True)
+class ServerFile:
+    path: str
+    data: dict[str, Any]
+    fingerprint: str
+
+
+def read_server_file(path: Path) -> ServerFile | None:
+    """The file's JSON object, or None when the file does not exist."""
+    path = path.expanduser()
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise ConfigFileError(f"{path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigFileError(f"{path}: a JSON object is expected")
+    return ServerFile(str(path), data, hashlib.sha256(raw).hexdigest()[:16])
+
+
+def read_server_dir(directory: Path) -> tuple[list[ServerFile], list[str]]:
+    """Every ``*.json`` file of ``directory`` (sorted), and the errors of the unreadable ones."""
+    directory = directory.expanduser()
+    if not directory.is_dir():
+        return [], []
+    files: list[ServerFile] = []
+    errors: list[str] = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            if (found := read_server_file(path)) is not None:
+                files.append(found)
+        except ConfigFileError as exc:
+            errors.append(str(exc))
+    return files, errors
+
+
+def environment_variable(name: str) -> str | None:
+    """The value of an environment variable: ``${VAR}`` references and API keys of MCP servers."""
+    return os.environ.get(name)

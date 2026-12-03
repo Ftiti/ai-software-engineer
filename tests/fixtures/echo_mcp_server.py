@@ -1,6 +1,8 @@
 """Minimal MCP server over stdio, launched by the MCP integration tests."""
 
-from mcp.server.fastmcp import FastMCP
+import asyncio
+
+from mcp.server.fastmcp import Context, FastMCP
 
 server = FastMCP("echo-test")
 
@@ -15,6 +17,34 @@ def echo(text: str) -> str:
 def fail(reason: str) -> str:
     """Always fail with the given reason."""
     raise ValueError(reason)
+
+
+@server.tool()
+async def slow(seconds: float) -> str:
+    """Answer after a delay."""
+    await asyncio.sleep(seconds)
+    return "late"
+
+
+@server.tool()
+async def grow(ctx: Context) -> str:  # type: ignore[type-arg]
+    """Add a tool and tell the client that the tool list changed."""
+
+    @server.tool(name="added")
+    def added() -> str:
+        """A tool added at run time."""
+        return "new"
+
+    await ctx.session.send_tool_list_changed()
+    return "grown"
+
+
+@server.tool()
+def crash() -> str:
+    """Kill the server process (tests reconnection)."""
+    import os
+
+    os._exit(1)
 
 
 if __name__ == "__main__":
